@@ -108,7 +108,7 @@ if event == "PreToolUse":
 sys.exit(0)
 '''
 FAKE_COLLECT = '''import json, os, sys
-COLLECTOR_SCHEMA = 2
+COLLECTOR_SCHEMA = 3
 cfg = os.path.dirname(os.path.abspath(__file__))
 if "--write-available" in sys.argv:
     with open(os.path.join(cfg, "avail.log"), "a") as f:
@@ -2563,7 +2563,7 @@ class ScheduleTests(unittest.TestCase):
         base = Path(self._tmp.name)
         self.proj = (base / "proj").resolve()
         (self.proj / ".claude/tagteam").mkdir(parents=True)
-        (self.proj / ".claude/tagteam/models_collect.py").write_text("# collector\nCOLLECTOR_SCHEMA = 2\n", encoding="utf-8")
+        (self.proj / ".claude/tagteam/models_collect.py").write_text("# collector\nCOLLECTOR_SCHEMA = 3\n", encoding="utf-8")
         (self.proj / ".claude/tagteam/state.py").write_text(STATE_STUB, encoding="utf-8")
         self.state = base / "state"
         self.state.mkdir()
@@ -2604,7 +2604,7 @@ class ScheduleTests(unittest.TestCase):
         return code, out.getvalue()
 
     def cmd(self):
-        return ["/usr/bin/py", str(self.thome / "bin/models_collect.py"), "--weekly"]
+        return ["/usr/bin/py", str(self.thome / "bin/models_collect.py"), "--daily"]
 
     def test_windows_schedule_xml_and_argv(self):
         captured = {}
@@ -2625,9 +2625,9 @@ class ScheduleTests(unittest.TestCase):
         raw = captured["raw"]
         self.assertTrue(raw.startswith(b"\xff\xfe"))
         xml = raw[2:].decode("utf-16-le")
-        for want in ("<Monday />", "<LogonType>InteractiveToken</LogonType>", "<StartWhenAvailable>true</StartWhenAvailable>",
+        for want in ("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>", "<LogonType>InteractiveToken</LogonType>", "<StartWhenAvailable>true</StartWhenAvailable>",
                      "<ExecutionTimeLimit>PT1H</ExecutionTimeLimit>", "<RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>",
-                     '<Command>"C:/Py/python.exe"</Command>', "models_collect.py", "--weekly", f"<WorkingDirectory>{self.thome}</WorkingDirectory>"):
+                     '<Command>"C:/Py/python.exe"</Command>', "models_collect.py", "--daily", f"<WorkingDirectory>{self.thome}</WorkingDirectory>"):
             self.assertIn(want, xml)
         self.assertFalse(Path(self.calls[0][5]).exists(), "temp xml removed")
 
@@ -2637,13 +2637,13 @@ class ScheduleTests(unittest.TestCase):
         self.assertNotEqual(install.legacy_task_name(self.proj), install.legacy_task_name(self.proj / "other"))
         self.assertRegex(self.legacy_name(), r"^tagteam-models-[0-9a-f]{8}$")
 
-    def test_windows_xml_failure_falls_back_to_weekly(self):
+    def test_windows_xml_failure_falls_back_to_daily(self):
         self.fail_cmd = lambda argv: "/XML" in argv
         code, out = self.quiet(self.sched("windows").schedule)
         self.assertEqual(code, 0)
         fallback = self.calls[1][0]
         self.assertEqual(fallback[:2], ["schtasks", "/Create"])
-        for tok in ("/SC", "WEEKLY", "/D", "MON", "/ST", "09:00", "/TR", "/F"):
+        for tok in ("/SC", "DAILY", "/ST", "09:00", "/TR", "/F"):
             self.assertIn(tok, fallback)
         self.assertIn("will not be re-run", out)
 
@@ -2660,7 +2660,7 @@ class ScheduleTests(unittest.TestCase):
         data = plistlib.loads(plist.read_bytes())
         self.assertEqual(data["Label"], "net.tagteam.models")
         self.assertEqual(data["ProgramArguments"], self.cmd())
-        self.assertEqual(data["StartCalendarInterval"], {"Weekday": 1, "Hour": 9, "Minute": 0})
+        self.assertEqual(data["StartCalendarInterval"], {"Hour": 9, "Minute": 0})
         self.assertEqual(data["WorkingDirectory"], str(self.thome))
         # launchd hands a job /usr/bin:/bin:/usr/sbin:/sbin: the CLI folders and the interpreter's must be named
         self.assertEqual(data["EnvironmentVariables"], {"PATH": JOB_PATH})
@@ -2794,8 +2794,8 @@ class ScheduleTests(unittest.TestCase):
         self.assertNotIn(ours, lines)
         self.assertEqual(len(lines), 4)
         # cron's PATH is minimal and its cwd is the home folder: the job changes into the machine folder first
-        self.assertTrue(lines[3].startswith(f"0 9 * * 1 cd {self.thome} && PATH={JOB_PATH} /usr/bin/py "), lines[3])
-        self.assertIn(f"{self.thome / 'bin/models_collect.py'} --weekly", lines[3])
+        self.assertTrue(lines[3].startswith(f"0 9 * * * cd {self.thome} && PATH={JOB_PATH} /usr/bin/py "), lines[3])
+        self.assertIn(f"{self.thome / 'bin/models_collect.py'} --daily", lines[3])
         self.crontab = written
         self.calls.clear()
         self.quiet(self.sched("linux").remove_task)
@@ -2814,7 +2814,7 @@ class ScheduleTests(unittest.TestCase):
         s = install.Scheduler(self.proj, "linux", self.runner, False, python="/usr/bin/py", clis=CLI_FILES, thome=thome)
         self.quiet(s.schedule)
         line = self.calls[-1][1].splitlines()[-1]
-        words = install.shlex.split(line[len("0 9 * * 1 "):])
+        words = install.shlex.split(line[len("0 9 * * * "):])
         self.assertEqual(words[words.index(">>") + 1].replace("\\%", "%"), str(thome / "weekly.log"))
         self.assertTrue(line.endswith(" 2>&1 " + mark), line)
         self.assertTrue(thome.is_dir(), "the folder of the log is made when the job is registered")
@@ -2824,9 +2824,9 @@ class ScheduleTests(unittest.TestCase):
         code, out = self.quiet(self.sched("linux", dry=True).schedule)
         self.assertEqual(code, 0)
         (line,) = [ln for ln in out.splitlines() if ln.startswith("  crontab  ")]
-        self.assertTrue(line.startswith(f"  crontab  0 9 * * 1 cd {self.thome} && PATH={JOB_PATH} /usr/bin/py ")
+        self.assertTrue(line.startswith(f"  crontab  0 9 * * * cd {self.thome} && PATH={JOB_PATH} /usr/bin/py ")
                         and line.endswith(f" 2>&1 {mark}"), line)
-        words = install.shlex.split(line[len("  crontab  0 9 * * 1 "):])  # the shell command as cron would hand it to sh
+        words = install.shlex.split(line[len("  crontab  0 9 * * * "):])  # the shell command as cron would hand it to sh
         self.assertEqual(words[words.index(">>") + 1], str(self.thome / "weekly.log"))
         self.assertFalse(self.thome.exists())
         self.assertNotIn(["crontab", "-"], [c[0] for c in self.calls])
@@ -3420,13 +3420,13 @@ class ModelCheckPolicyTests(unittest.TestCase):
         code, out, err = self.run_main("--update")
         self.assertEqual(code, 0)
         self.assertIn("removal FAILED, still registered: tagteam-models", out)
-        self.assertIn("removal of the weekly model-list check failed; it may still be registered", err)
+        self.assertIn("removal of the daily model-list check failed; it may still be registered", err)
         self.assertEqual(self.machine.tasks, {"tagteam-models"})
         self.assertTrue((self.thome / "bin" / "models_collect.py").is_file(), "the task that is still there keeps its collector")
         with mock.patch.object(install.Scheduler, "traces", side_effect=OSError("no schtasks")):
             code, out, err = self.run_main("--update")
         self.assertEqual(code, 0)
-        self.assertIn("the weekly model-list check was not changed (OSError: no schtasks)", err)
+        self.assertIn("the daily model-list check was not changed (OSError: no schtasks)", err)
 
     def test_the_skip_flag_leaves_the_scheduler_alone(self):
         with mock.patch.dict(os.environ, {install.SKIP_SCHEDULER_ENV: "1"}):
@@ -3462,12 +3462,12 @@ class ModelCheckPolicyTests(unittest.TestCase):
         code, out, err = self.run_main()
         self.assertEqual(code, 0)
         self.assertIn("scheduling FAILED", out)
-        self.assertIn("the weekly model-list check could not be scheduled", err)
+        self.assertIn("the daily model-list check could not be scheduled", err)
         self.assertTrue((self.dst / ".claude/tagteam/role_guard.py").is_file())
         with mock.patch.object(install.Scheduler, "enable", side_effect=OSError("no schtasks")):
             code, out, err = self.run_main("--update")
         self.assertEqual(code, 0)
-        self.assertIn("the weekly model-list check was not changed (OSError: no schtasks)", err)
+        self.assertIn("the daily model-list check was not changed (OSError: no schtasks)", err)
 
     def test_explicit_commands_stay_and_the_policy_is_not_applied_twice(self):
         self.policy("- Model list check: off")
@@ -3516,7 +3516,7 @@ class MachineTaskTests(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.machine = FakeMachine(self.home)
         self.src = build_source(self.base / "src")
-        self.set_schema(2)
+        self.set_schema(3)
 
     def set_schema(self, schema):
         (self.src / "harness/tagteam/models_collect.py").write_text(collector_text(schema), encoding="utf-8")
@@ -3554,14 +3554,189 @@ class MachineTaskTests(unittest.TestCase):
                 if plat == "macos":
                     self.assertEqual([p.name for p in self.machine.agents().glob("*.plist")], ["net.tagteam.models.plist"])
                     job = plistlib.loads((self.machine.agents() / "net.tagteam.models.plist").read_bytes())
-                    self.assertEqual(job["ProgramArguments"][1:], [str(self.thome / "bin/models_collect.py"), "--weekly"])
+                    self.assertEqual(job["ProgramArguments"][1:], [str(self.thome / "bin/models_collect.py"), "--daily"])
                     self.assertEqual(job["WorkingDirectory"], str(self.thome))
                     self.assertEqual(job["StandardOutPath"], str(self.thome / "weekly.log"))
                 if plat == "linux":
                     (line,) = self.machine.crontab.splitlines()
-                    self.assertIn(f"{self.thome / 'bin/models_collect.py'} --weekly >> {self.thome / 'weekly.log'} 2>&1 # tagteam-models", line)
+                    self.assertIn(f"{self.thome / 'bin/models_collect.py'} --daily >> {self.thome / 'weekly.log'} 2>&1 # tagteam-models", line)
                 if plat == "windows":
                     self.assertEqual(self.machine.tasks, {"tagteam-models"})
+
+    def make_weekly(self, plat, command_only=False):
+        """Turn the registered machine task back into the weekly one of an older install (schedule and command, or only
+        the command)."""
+        m = self.machine
+        if plat == "windows":
+            text = m.task_text["tagteam-models"].replace("--daily", "--weekly")
+            if not command_only:
+                text = text.replace("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>",
+                                    "<ScheduleByWeek><DaysOfWeek><Monday /></DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>")
+            m.task_text["tagteam-models"] = text
+        elif plat == "macos":
+            plist = m.agents() / "net.tagteam.models.plist"
+            job = plistlib.loads(plist.read_bytes())
+            job["ProgramArguments"] = [a.replace("--daily", "--weekly") for a in job["ProgramArguments"]]
+            if not command_only:
+                job["StartCalendarInterval"] = {"Weekday": 1, "Hour": 9, "Minute": 0}
+            plist.write_bytes(plistlib.dumps(job))
+        else:
+            line = m.crontab.replace("--daily", "--weekly")
+            m.crontab = line if command_only else line.replace("0 9 * * * ", "0 9 * * 1 ")
+
+    def assert_daily(self, plat):
+        m = self.machine
+        self.assertEqual(m.machine_tasks(plat), 1)
+        if plat == "windows":
+            self.assertEqual(m.tasks, {"tagteam-models"})
+            self.assertIn("<ScheduleByDay>", m.task_text["tagteam-models"])
+            self.assertIn("--daily", m.task_text["tagteam-models"])
+            self.assertNotIn("--weekly", m.task_text["tagteam-models"])
+        elif plat == "macos":
+            job = plistlib.loads((m.agents() / "net.tagteam.models.plist").read_bytes())
+            self.assertEqual(job["StartCalendarInterval"], {"Hour": 9, "Minute": 0})
+            self.assertEqual(job["ProgramArguments"][-1], "--daily")
+        else:
+            (line,) = m.crontab.splitlines()
+            self.assertTrue(line.startswith("0 9 * * * "), line)
+            self.assertIn("models_collect.py --daily ", line)
+
+    def test_a_weekly_task_of_an_older_install_is_reported_and_registered_again_as_daily(self):
+        for plat in PLATFORMS:
+            for command_only in (False, True):
+                with self.subTest(plat=plat, command_only=command_only):
+                    self.machine = FakeMachine(self.home)
+                    shutil.rmtree(self.thome, ignore_errors=True)
+                    shutil.rmtree(self.home, ignore_errors=True)
+                    a = self.project("a-" + plat)
+                    code, out, err = self.run_main(a, plat)
+                    self.assertEqual(code, 0, err)
+                    self.assert_daily(plat)
+                    self.make_weekly(plat, command_only)
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        install.weekly_report(a, plat, self.machine)
+                    self.assertIn("weekly check: machine task registered\n", out.getvalue())
+                    self.assertIn("WARN weekly check: the machine task tagteam-models still runs weekly (an older install; "
+                                  f"install.py {a} --update or --schedule registers it daily)", out.getvalue())
+                    code, out, err = self.run_main(a, plat, "--update")
+                    self.assertEqual(code, 0, err)
+                    self.assertIn("runs weekly or twice (an older install); registering it daily", out)
+                    self.assert_daily(plat)
+                    out = io.StringIO()
+                    with contextlib.redirect_stdout(out):
+                        install.weekly_report(a, plat, self.machine)
+                    self.assertNotIn("still runs weekly", out.getvalue())
+                    self.machine.calls.clear()
+                    self.run_main(a, plat, "--update")
+                    self.assertEqual(self.machine.writes(), [], "daily already: nothing registered again")
+
+    def report(self, project, plat):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            install.weekly_report(project, plat, self.machine)
+        return out.getvalue()
+
+    def test_a_task_whose_definition_cannot_be_read_is_left_as_it_is_and_reported_unverified(self):
+        plist_cases = (("truncated", b'<?xml version="1.0"?><plist version="1.0"><dict><key>Label'),
+                       ("array", plistlib.dumps(["not", "a", "dict"])), ("garbage", b"\x00\x01 not a plist"),
+                       ("foreign", plistlib.dumps({"ProgramArguments": ["/bin/true"], "StartCalendarInterval": {"Hour": 3}})))
+        cases = [("macos", name, data) for name, data in plist_cases] + [("windows", "query fails", None)]
+        for plat, name, data in cases:
+            with self.subTest(plat=plat, case=name):
+                self.machine = FakeMachine(self.home)
+                shutil.rmtree(self.thome, ignore_errors=True)
+                shutil.rmtree(self.home, ignore_errors=True)
+                a = self.project("a-" + plat)
+                self.assertEqual(self.run_main(a, plat)[0], 0)
+                if plat == "macos":
+                    (self.machine.agents() / "net.tagteam.models.plist").write_bytes(data)
+                else:
+                    self.machine.fail = lambda argv: argv[:2] == ["schtasks", "/Query"] and "/XML" in argv
+                self.assertIsNone(install.Scheduler(a, plat, self.machine, home=self.home, uid=501).is_outdated())
+                text = self.report(a, plat)
+                self.assertIn("weekly check: machine task registered\n", text)
+                self.assertIn("weekly check: machine task schedule unverified\n", text)
+                self.assertNotIn("still runs weekly", text)
+                self.machine.calls.clear()
+                code, out, err = self.run_main(a, plat, "--update")
+                self.assertEqual(code, 0, err)
+                self.assertIn("the schedule of the machine task tagteam-models could not be verified; it was left as it is", out)
+                self.assertEqual(self.machine.writes(), [])
+
+    def test_macos_boots_the_old_job_out_before_the_new_plist_is_written(self):
+        a = self.project("a")
+        self.run_main(a, "macos")
+        self.make_weekly("macos")
+        plist = self.machine.agents() / "net.tagteam.models.plist"
+        weekly = plist.read_bytes()
+        seen = []
+        real = install.replace_file
+
+        def interrupted(path, data):
+            if Path(path) == plist:
+                seen.append("net.tagteam.models" in self.machine.loaded)
+                raise KeyboardInterrupt  # the install is stopped right after the bootout
+            return real(path, data)
+        with mock.patch.object(install, "replace_file", interrupted), self.assertRaises(KeyboardInterrupt):
+            self.run_main(a, "macos", "--schedule")
+        self.assertEqual(seen, [False], "the weekly job was no longer loaded when the plist was written")
+        self.assertEqual(plist.read_bytes(), weekly)
+        text = self.report(a, "macos")
+        self.assertIn("weekly check: machine task missing\n", text)
+        self.assertIn("WARN weekly check: the machine task tagteam-models is missing", text)
+        code, out, err = self.run_main(a, "macos", "--update")
+        self.assertEqual(code, 0, err)
+        self.assert_daily("macos")
+        self.assertIn("net.tagteam.models", self.machine.loaded)
+
+    def test_macos_a_failed_bootstrap_and_rollback_leaves_the_task_missing(self):
+        a = self.project("a")
+        self.run_main(a, "macos")
+        self.make_weekly("macos")
+        plist = self.machine.agents() / "net.tagteam.models.plist"
+        weekly = plist.read_bytes()
+        self.machine.fail = lambda argv: argv[:2] == ["launchctl", "bootstrap"]
+        code, out, err = self.run_main(a, "macos", "--update")
+        self.assertIn("could not be loaded again (it is not registered now)", err)
+        self.assertEqual(plist.read_bytes(), weekly, "the old plist is back")
+        self.assertNotIn("net.tagteam.models", self.machine.loaded)
+        self.machine.fail = lambda argv: False
+        text = self.report(a, "macos")
+        self.assertIn("weekly check: machine task missing\n", text)
+        self.assertIn("WARN weekly check: the machine task tagteam-models is missing", text)
+        self.assertEqual(self.run_main(a, "macos", "--update")[0], 0)
+        self.assert_daily("macos")
+        self.assertIn("net.tagteam.models", self.machine.loaded)
+
+    def test_macos_a_job_that_cannot_be_stopped_is_not_replaced(self):
+        a = self.project("a")
+        self.run_main(a, "macos")
+        self.make_weekly("macos")
+        plist = self.machine.agents() / "net.tagteam.models.plist"
+        weekly = plist.read_bytes()
+        self.machine.fail = lambda argv: argv[:2] == ["launchctl", "bootout"]
+        code, out, err = self.run_main(a, "macos", "--schedule")
+        self.assertNotEqual(code, 0)
+        self.assertIn("could not be stopped; nothing was changed", err)
+        self.assertEqual(plist.read_bytes(), weekly)
+        self.assertIn("net.tagteam.models", self.machine.loaded)
+
+    def test_linux_a_second_line_of_an_older_installer_is_reported_and_collapsed(self):
+        a = self.project("a")
+        self.run_main(a, "linux")
+        (daily,) = self.machine.crontab.splitlines()
+        weekly = daily.replace("0 9 * * * ", "0 9 * * 1 ").replace("--daily", "--weekly")
+        self.machine.crontab = f"5 5 * * * other job\n{daily}\n{weekly}\n"
+        text = self.report(a, "linux")
+        self.assertIn("WARN weekly check: the crontab has 2 lines of the machine task tagteam-models", text)
+        self.assertEqual(self.run_main(a, "linux", "--update")[0], 0)
+        self.assertEqual(self.machine.crontab.splitlines(), ["5 5 * * * other job", daily])
+        self.machine.crontab = f"{daily}\n{daily}\n"  # two daily lines: also collapsed
+        self.assertIn("2 lines of the machine task", self.report(a, "linux"))
+        self.run_main(a, "linux", "--update")
+        self.assertEqual(self.machine.crontab.splitlines(), [daily])
+        self.assertNotIn("WARN", self.report(a, "linux"))
 
     def test_update_replaces_this_projects_old_task_and_leaves_the_others(self):
         for plat in PLATFORMS:
@@ -3666,40 +3841,40 @@ class MachineTaskTests(unittest.TestCase):
     def test_the_collector_copy_follows_the_schema_number(self):
         a, b = self.project("a"), self.project("b")
         self.run_main(a, "windows")
-        self.assertIn("COLLECTOR_SCHEMA = 2", self.bin_text())  # no copy yet: copied
-        self.set_schema(3)
+        self.assertIn("COLLECTOR_SCHEMA = 3", self.bin_text())  # no copy yet: copied
+        self.set_schema(4)
         self.run_main(b, "windows")
-        self.assertIn("COLLECTOR_SCHEMA = 3", self.bin_text())  # newer project: overwrites
-        self.set_schema(2)
+        self.assertIn("COLLECTOR_SCHEMA = 4", self.bin_text())  # newer project: overwrites
+        self.set_schema(3)
         code, out, err = self.run_main(a, "windows", "--update")
-        self.assertIn("COLLECTOR_SCHEMA = 3", self.bin_text())  # an older project never puts back an older one
+        self.assertIn("COLLECTOR_SCHEMA = 4", self.bin_text())  # an older project never puts back an older one
         self.assertIn("left alone", out)
-        self.assertIn("schema 3, this project's has 2", out)
+        self.assertIn("schema 4, this project's has 3", out)
         self.assertEqual(code, 0, err)
         self.assertEqual(self.machine.machine_tasks("windows"), 1, "the project is still listed and the task registered")
-        self.set_schema(3)
-        (self.thome / "bin/models_collect.py").write_text(collector_text(3) + "# local edit\n", encoding="utf-8")
+        self.set_schema(4)
+        (self.thome / "bin/models_collect.py").write_text(collector_text(4) + "# local edit\n", encoding="utf-8")
         self.run_main(a, "windows", "--update")  # equal: overwrites
         self.assertNotIn("local edit", self.bin_text())
         (self.src / "harness/tagteam/models_collect.py").write_text(collector_text(None), encoding="utf-8")  # no line: schema 1
         self.machine.calls.clear()
         code, out, err = self.run_main(a, "windows", "--update")
-        self.assertIn("COLLECTOR_SCHEMA = 3", self.bin_text())
+        self.assertIn("COLLECTOR_SCHEMA = 4", self.bin_text())
         self.assertEqual(install.collector_schema(a / ".claude/tagteam/models_collect.py"), 1)
         self.assertIsNone(install.collector_schema(a / "nope.py"))
-        self.assertIn("could not be scheduled", err)  # a schema 1 collector has no --weekly: refused, nothing registered
-        self.assertIn("has no --weekly and --from-cache", err)
+        self.assertIn("could not be scheduled", err)  # a schema 1 collector has no --daily: refused, nothing registered
+        self.assertIn("has no --daily", err)
         self.assertEqual(self.machine.writes(), [])
-        self.set_schema(2)
-        (self.thome / "bin/state.py").unlink()  # the copy lost state.py: the schema 3 collector is still not replaced by schema 2
+        self.set_schema(3)
+        (self.thome / "bin/state.py").unlink()  # the copy lost state.py: the schema 4 collector is still not replaced by schema 3
         code, out, err = self.run_main(a, "windows", "--update")
-        self.assertIn("COLLECTOR_SCHEMA = 3", self.bin_text())
+        self.assertIn("COLLECTOR_SCHEMA = 4", self.bin_text())
         self.assertFalse((self.thome / "bin/state.py").exists())
         self.assertIn("incomplete and newer", err)
-        self.set_schema(3)  # a project that has the newer collector completes the copy
+        self.set_schema(4)  # a project that has the newer collector completes the copy
         self.run_main(a, "windows", "--update")
         self.assertTrue((self.thome / "bin/state.py").is_file())
-        self.assertEqual(self.bin_text(), collector_text(3))
+        self.assertEqual(self.bin_text(), collector_text(4))
 
     def test_the_copy_is_written_state_first_and_each_file_atomically(self):
         a = self.project("a")
@@ -3997,10 +4172,10 @@ class MachineTaskTests(unittest.TestCase):
     def test_a_project_with_an_old_collector_is_refused_and_keeps_its_old_task(self):
         a = self.project("a")
         self.machine.add_legacy("windows", a)
-        self.set_schema(1)
-        for extra in ((), ("--update",), ("--schedule",)):
+        for schema, extra in ((1, ()), (1, ("--update",)), (1, ("--schedule",)), (2, ("--update",)), (2, ("--schedule",))):
+            self.set_schema(schema)  # 2: --weekly but no --daily
             code, out, err = self.run_main(a, "windows", *extra)
-            self.assertIn("has no --weekly and --from-cache", err)
+            self.assertIn("has no --daily (schema 3 or newer)", err)
             self.assertEqual(self.machine.tasks, {install.legacy_task_name(a)})
         self.assertEqual((self.machine.writes(), self.listed()), ([], []))
         self.assertFalse((self.thome / "bin").exists())
@@ -4028,7 +4203,78 @@ class MachineTaskTests(unittest.TestCase):
         return install.Scheduler(project, "macos", self.machine, False, python="/usr/bin/py", home=self.home, uid=501,
                                  clis=[], thome=self.thome)
 
-    def test_macos_schedule_writes_the_plist_before_it_touches_the_running_job(self):
+    def test_macos_a_plist_that_was_not_loaded_is_not_activated_by_a_rollback(self):
+        a = self.project("a")
+        self.run_main(a, "macos")
+        self.make_weekly("macos")
+        plist = self.machine.agents() / "net.tagteam.models.plist"
+        weekly = plist.read_bytes()
+        self.machine.loaded.clear()  # the plist is there, launchd has not loaded it
+        self.machine.calls.clear()
+        self.machine.fail = lambda argv: argv[:2] == ["launchctl", "bootstrap"]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.macos_scheduler(a).schedule(), 1)
+        self.assertEqual(self.machine.writes(), [["launchctl", "bootstrap"]], "no bootout, no second bootstrap of the old job")
+        self.assertEqual(plist.read_bytes(), weekly)
+        self.assertEqual(self.machine.loaded, set())
+
+    def test_macos_a_failed_write_and_a_failed_rollback_warn_and_leave_the_task_missing(self):
+        a = self.project("a")
+        self.run_main(a, "macos")
+        plist = self.machine.agents() / "net.tagteam.models.plist"
+        old = plist.read_bytes()
+        self.machine.fail = lambda argv: argv[:2] == ["launchctl", "bootstrap"]
+
+        def broken(path, data):
+            raise OSError("disk full")
+        err = io.StringIO()
+        with mock.patch.object(install, "replace_file", broken), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            self.assertEqual(self.macos_scheduler(a).schedule(), 1)
+        self.assertIn("could not be loaded again (it is not registered now); run install.py --schedule", err.getvalue())
+        self.assertEqual(plist.read_bytes(), old)
+        self.machine.fail = lambda argv: False
+        self.assertIn("weekly check: machine task missing\n", self.report(a, "macos"))
+
+    def test_the_schedule_is_judged_by_the_collector_arguments_and_the_trigger(self):
+        argv = ["C:/Py/python.exe", "C:/u/.tagteam/bin/models_collect.py"]
+        daily = install.task_xml(argv + ["--daily"], "C:/u/tools--weekly-tools")  # --weekly in a folder name is not the flag
+        weekly = daily.replace("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>",
+                               "<ScheduleByWeek><DaysOfWeek><Monday /></DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>")
+        cases = ((daily, False), (weekly, True), (install.task_xml(argv + ["--weekly"], "C:/u"), True),
+                 (daily[:daily.index("</Exec>")], None),  # truncated
+                 (daily.replace("--daily", "--daily-x"), None), (daily.replace("bin/models_collect.py", "bin/other.py"), None),
+                 (daily.replace("<DaysInterval>1<", "<DaysInterval>2<"), None),
+                 # --weekly on a schedule someone changed by hand (every two days) is left as it is
+                 (install.task_xml(argv + ["--weekly"], "C:/u").replace("<DaysInterval>1<", "<DaysInterval>2<"), None),
+                 # the hour is not judged: a daily task moved by hand to 17:30 counts as current
+                 (re.sub(r"T09:00:00", "T17:30:00", daily), False))
+        for text, want in cases:
+            with self.subTest(want=want, text=text[-120:]):
+                s = install.Scheduler(self.base, "windows", lambda argv, input_text=None: (0, text))
+                self.assertIs(s.is_outdated(), want)
+        self.machine.agents().mkdir(parents=True, exist_ok=True)
+        plist = self.machine.agents() / "net.tagteam.models.plist"
+        s = install.Scheduler(self.base, "macos", self.machine, home=self.home, uid=501)
+        for args, interval, want in ((["/usr/bin/py", "/t/bin/models_collect.py", "--daily"], {"Hour": 9, "Minute": 0}, False),
+                                     (["/usr/bin/py", "/t/bin/models_collect.py", "--weekly"], {"Hour": 9, "Minute": 0}, True),
+                                     (["/usr/bin/py", "/t/bin/models_collect.py", "--daily"], {"Weekday": 1, "Hour": 9, "Minute": 0}, True),
+                                     (["/bin/echo", "--weekly"], {"Weekday": 1, "Hour": 9, "Minute": 0}, None),  # not our collector
+                                     (["/usr/bin/py", "/t/bin/models_collect.py", "--weekly-x"], {"Weekday": 1}, None)):
+            with self.subTest(args=args, interval=interval):
+                plist.write_bytes(plistlib.dumps({"ProgramArguments": args, "StartCalendarInterval": interval}))
+                self.assertIs(s.is_outdated(), want)
+        s = install.Scheduler(self.base, "linux", self.machine)
+        for line, want in (("0 9 * * * cd /t && /usr/bin/py /t/bin/models_collect.py --daily >> /t/weekly.log 2>&1 # tagteam-models", False),
+                           ("0 9 * * 1 cd /t && /usr/bin/py /t/bin/models_collect.py --daily >> /t/weekly.log 2>&1 # tagteam-models", True),
+                           ("0 9 * * * cd /t && /usr/bin/py /t/bin/models_collect.py --weekly >> /t/weekly.log 2>&1 # tagteam-models", True),
+                           ("0 9 * * * cd /t && /usr/bin/py /t/bin/models_collect.py --weekly-x # tagteam-models", None),
+                           ("0 9 1 * * cd /t && /usr/bin/py /t/bin/models_collect.py --daily # tagteam-models", None)):
+            with self.subTest(line=line):
+                self.machine.crontab = line + "\n"
+                self.assertIs(s.is_outdated(), want)
+
+    def test_macos_a_plist_that_cannot_be_written_brings_the_old_job_back(self):
         a = self.project("a")
         self.run_main(a, "macos")
         plist = self.machine.agents() / "net.tagteam.models.plist"
@@ -4040,7 +4286,9 @@ class MachineTaskTests(unittest.TestCase):
         with mock.patch.object(install, "replace_file", broken), contextlib.redirect_stdout(io.StringIO()), \
                 contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(self.macos_scheduler(a).schedule(), 1)
-        self.assertEqual(self.machine.writes(), [], "no bootout: the working job is untouched")
+        # the job goes before the plist is written (see test_macos_boots_the_old_job_out_before_the_new_plist_is_written);
+        # a write that fails loads the old job from its untouched plist again
+        self.assertEqual(self.machine.writes(), [["launchctl", "bootout"], ["launchctl", "bootstrap"]])
         self.assertIn("net.tagteam.models", self.machine.loaded)
         self.assertEqual(plist.read_bytes(), old)
 

@@ -61,9 +61,11 @@ its built-in orchestrator model ([manual section 3.4](docs/manual.md#34-agy-as-t
 `python3 install.py <project dir> --check --host <cli>` checks files and hook handling (not trust); the optional `--live`
 also runs the CLI once and uses tokens.
 
-A weekly check of the vendors' model lists is set up by install and `--update` unless the Project policy line
-`Model list check: off` says otherwise. It is one task per machine, shared by all projects: it fetches the lists once into
-`~/.tagteam/cache/` and writes each registered project's proposal from that cache. `python3 install.py <project dir> --schedule`
+A daily check of the vendors' model lists is set up by install and `--update` unless the Project policy line
+`Model list check: off` says otherwise. It is one task per machine, shared by all projects: every day it fetches the CLI
+lists once into `~/.tagteam/cache/` and writes them straight into each registered project's `available` lists (no approval
+needed); benchmark data is fetched only when its cache is older than 6 days, so about weekly, and changes that concern
+`models.json` (scores, new models, grades) go into a proposal for the orchestrator. `python3 install.py <project dir> --schedule`
 or `--unschedule` does it by hand (manual [section 8.2](docs/manual.md#82-scheduling)).
 
 ## What is in this repository
@@ -92,7 +94,7 @@ or `--unschedule` does it by hand (manual [section 8.2](docs/manual.md#82-schedu
 ## Benchmark data
 
 Optional. With a benchmark API key in the environment variable `TAGTEAM_AA_API_KEY`, install writes model scores and
-prices to `.claude/tagteam/bench.local.json` (machine-local, git-ignored), and the weekly collector proposes updates. The key is
+prices to `.claude/tagteam/bench.local.json` (machine-local, git-ignored), and the machine's collector job proposes updates when that data changes (fetched about weekly). The key is
 never stored: the collector leaves it out of every child process and blanks it in everything it writes.
 Without a key, routes follow the `defaults` lists and the model order in `models.json`. Data source and its attribution
 terms: [manual section 8](docs/manual.md#8-keeping-the-model-list-current).

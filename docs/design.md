@@ -16,7 +16,7 @@ Why the harness is shaped as it is, what it leaves out on purpose, and where it 
 | [6. Roles and sessions](#6-roles-and-sessions) | Why a session pool, why the marker in the first prompt, why one session per role? |
 | [7. Grading and routing](#7-grading-and-routing) | How are grades defined (7.1)? Why is the choice ordered as it is (7.2)? Why is a review reported incomplete instead of reviewed by the author's vendor (7.3)? |
 | [8. Model-compensation rules](#8-model-compensation-rules) | What is a `[fix: ...]` rule and when is it removed? |
-| [9. Model list maintenance](#9-model-list-maintenance) | Why is the weekly update a script and not a model? |
+| [9. Model list maintenance](#9-model-list-maintenance) | Why is the model list update a script and not a model? |
 | [10. Known gaps](#10-known-gaps) | What is unverified, unsupported or accepted as weak? |
 
 ## 1. Problem
@@ -59,7 +59,7 @@ tagteam addresses these with a few mechanisms and keeps the rest as plain text a
 | Installs one rule file, one hook, two skills, worker definitions and the scripts into a project, and updates them without touching project policy or machine-local files | No daemon, server, GUI or message relay between sessions (each host's own follow-up tools are used) |
 | Chooses model and effort per role, substitutes another vendor (or an agy-served stand-in) when a quota is exhausted, keeps review independent of the author's maker | No automatic change to `models.json`; a person or the orchestrator applies a proposal |
 | Runs a worker through another vendor's CLI and verifies the model that answered | No cost accounting; `grading.caps` are relative ceilings used to order candidates, not budgets |
-| Proposes model-list and benchmark updates on a weekly schedule | No sandbox or security boundary against a hostile worker |
+| Keeps the available-model lists current daily and proposes model and benchmark updates | No sandbox or security boundary against a hostile worker |
 | | No adapter for CLIs of other companies as workers (section 10), no uninstaller, no multi-user coordination beyond `Push mode` in AGENTS.md |
 
 ## 4. Components
@@ -276,11 +276,12 @@ does not accumulate: a rule nobody can explain is not kept "just in case".
 
 ## 9. Model list maintenance
 
-Commands and the apply procedure: manual [section 8](manual.md#8-keeping-the-model-list-current). Weekly, one scheduled script per machine
-asks each vendor CLI for its model list and, with an Artificial Analysis API key, fetches scores and prices, once, into a
-cache shared by every project on the machine (`~/.tagteam/cache/`). It then writes each registered project's proposal from
-that cache (no further network call) and nothing else; the `model-update` skill applies each change kind by a fixed rule (automatic for availability
-and benchmark values; held for deletions and for a default-route change that lacks two agreeing sources, a probe run and
+Commands and the apply procedure: manual [section 8](manual.md#8-keeping-the-model-list-current). Daily, one scheduled script per machine
+asks each vendor CLI for its model list and, with an Artificial Analysis API key and a cache older than 6 days (so about
+weekly), fetches scores and prices, once, into a cache shared by every project on the machine (`~/.tagteam/cache/`). From
+that cache (no further network call) it writes each registered project's `available` lists, which are facts about the
+machine and need no approval, and its proposal, which covers only `models.json` matters; the router treats a list older than
+3 days as unknown. The `model-update` skill applies each change kind by a fixed rule (automatic for benchmark values; held for deletions and for a default-route change that lacks two agreeing sources, a probe run and
 passing route tests). So the update path needs no model, the collector cannot change a route, and only `models.json`
 changes. Claude Code lists model families, not versions. Data from Artificial Analysis must be credited; the README and the
 collector carry the notice.
@@ -291,7 +292,7 @@ collector carry the notice.
 |---|---|---|
 | No `run.py` adapter for CLIs of other companies (for example xAI) | such models cannot be launched as workers; the collector can still compare their benchmarks through `aa_creator` | open |
 | Claude `/model` output differs by plan | availability on other plans is unconfirmed | open |
-| macOS and Linux: unconfirmed are the sleep and missed-run behaviour of the weekly job, the desktop app's tool name, interactive Codex on macOS, other Linux distributions and CPUs | the weekly job may skip a week on a machine that sleeps or is off | open; [platform/macos.md](platform/macos.md) and [platform/linux.md](platform/linux.md) |
+| macOS and Linux: unconfirmed are the sleep and missed-run behaviour of the daily job, the desktop app's tool name, interactive Codex on macOS, other Linux distributions and CPUs | the daily job may skip days on a machine that sleeps or is off; the lists then go stale after 3 days | open; [platform/macos.md](platform/macos.md) and [platform/linux.md](platform/linux.md) |
 | agy: unconfirmed are whether "always allow" covers the same command with other arguments, how many approvals a mission needs, hook loading in an untrusted folder, and `ask` on `invoke_subagent`; interactive behaviour was observed once on Linux and once on Windows | commands ask for approval often enough that the user has to stay present; the rest may differ between machines | open; [hosts.md](../harness/skills/cycle/hosts.md#agy-notes) note 8 lists them |
 | agy: the hook judges only the edit tools known so far (`write_file`, `edit_file`), not a tool that deletes or renames a file if agy has one, and not shell writes; on a guard error the answer is `ask`, and a headless worker's edit then runs | a `run.py` worker on agy can still change `.claude/`, `.codex/`, `.agents/` and the instruction files through such a path; the control-plane check then ends the run `control_plane_changed` | open; the check and the review of the diff are the net |
 | The control-plane check sees only what `git status` lists plus the named machine-local files, compares a file over 16 MiB by size and time, and shares the checkout with every other writer (the orchestrator, another worker) | a change made and undone inside the run, or in an ignored file the lists do not name, is missed; another writer's edit can be blamed on the run | accepted; manual section 7 |

@@ -86,7 +86,8 @@ class CacheBase(unittest.TestCase):
         self.aa = FakeAA()
 
     def cli_env(self):
-        return {"TAGTEAM_CLI_" + v.upper(): json.dumps([sys.executable, self.stub, os.path.join(FIX, FIXTURES[v]),
+        fixtures = getattr(self, "fixtures", {})  # vendor -> a fixture path of this test, instead of FIXTURES
+        return {"TAGTEAM_CLI_" + v.upper(): json.dumps([sys.executable, self.stub, fixtures.get(v) or os.path.join(FIX, FIXTURES[v]),
                                                          self.counts[v], "fail" if v in self.failing else "ok"])
                 for v in VENDORS}
 
@@ -801,12 +802,242 @@ class WeeklyScopeTest(WeeklyBase):
         self.assertEqual(self.registered()[0]["last"], {"at": "x", "exit": 0})
 
 
+
+class DailyBase(WeeklyBase):
+    def local_path(self, proj):
+        return os.path.join(proj, ".claude", "tagteam", "models.local.json")
+
+    def local_of(self, proj):
+        return json.loads(read(self.local_path(proj)))
+
+    def daily_process(self, env=None, flag="--daily"):
+        full = dict(os.environ, **(env or self.weekly_env))
+        for name in ("TAGTEAM_STATE_DIR", "TAGTEAM_CONFIG_DIR"):
+            full.pop(name, None)
+        argv = [sys.executable, os.path.join(self.bin, "models_collect.py"), flag]
+        return subprocess.run(argv, cwd=self.bin, env=full, capture_output=True, text=True, timeout=120)
+
+    def run_daily_here(self, key="", flag="--daily"):
+        env = dict(self.cli_env(), TAGTEAM_AA_API_KEY=key, TAGTEAM_STATE_DIR="", TAGTEAM_CONFIG_DIR="")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), mock.patch.object(mc, "aa_fetch_page", self.aa), \
+                contextlib.redirect_stdout(out):
+            code = mc.main([flag])
+        return code, out.getvalue()
+
+
+class DailyTest(DailyBase):
+    """--daily: CLI lists every run and straight into each project's `available`; AA only when its cache is stale."""
+    def test_every_project_gets_todays_lists_and_keeps_its_other_settings(self):
+        write(self.local_path(self.projects[0]), json.dumps({"plans": {"claude": "max"}, "extra": 1}))
+        done = self.daily_process()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        today = mc.utcnow().strftime("%Y-%m-%d")
+        for proj in self.projects:
+            local = self.local_of(proj)
+            self.assertEqual(sorted(local["available"]), list(VENDORS))
+            for vendor in VENDORS:
+                self.assertEqual(local["available"][vendor]["checked"], today)
+                self.assertEqual(local["available"][vendor]["ids"], self.proposal_of(proj)["available"][vendor]["ids"])
+        self.assertEqual({k: v for k, v in self.local_of(self.projects[0]).items() if k != "available"},
+                         {"plans": {"claude": "max"}, "extra": 1})
+        self.assertEqual(self.all_calls(), self.per(1))  # still one listing per CLI, not per project
+        self.assertIn("daily: exit=0", done.stdout)
+        self.assertEqual(len(re.findall(r"daily: exit=0 ", self.log())), 1)
+
+    def test_a_failed_vendor_keeps_its_previous_list_and_the_others_are_written(self):
+        self.assertEqual(self.daily_process().returncode, 0)  # yesterday's run: every list in cache and in the projects
+        old = {"checked": "2026-01-02", "ids": ["gpt-old"]}
+        for proj in self.projects:
+            local = self.local_of(proj)
+            local["available"]["openai"] = old
+            local["available"]["claude"] = {"checked": "2026-01-02", "ids": ["claude-old"]}
+            write(self.local_path(proj), json.dumps(local))
+        self.failing = {"openai"}
+        done = self.daily_process(dict(self.cli_env(), TAGTEAM_AA_API_KEY=""))
+        self.assertEqual(done.returncode, 1, done.stdout)
+        for proj in self.projects:
+            local = self.local_of(proj)
+            self.assertEqual(local["available"]["openai"], old)  # the old cache is still there, but not written
+            self.assertNotEqual(local["available"]["claude"]["ids"], ["claude-old"])
+            self.assertEqual(local["available"]["claude"]["checked"], mc.utcnow().strftime("%Y-%m-%d"))
+
+    def test_a_vendor_the_project_removed_is_not_written(self):
+        write(self.local_path(self.projects[0]), json.dumps({"plans": {"openai": "None "}}))
+        self.assertEqual(self.daily_process().returncode, 0)
+        self.assertEqual(sorted(self.local_of(self.projects[0])["available"]), ["claude", "google"])
+        self.assertEqual(sorted(self.local_of(self.projects[1])["available"]), list(VENDORS))
+
+    def test_a_fresh_aa_cache_is_not_fetched_and_a_stale_one_is(self):
+        code, out = self.run_daily_here(key=KEY)  # no AA cache yet: fetched
+        self.assertEqual((code, self.aa.calls), (0, [1, 2]), out)
+        self.age("aa", 5)
+        before = read(self.cache_file("aa"))
+        code, out = self.run_daily_here(key=KEY)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.aa.calls, [1, 2])  # fresh: left alone, not a failure
+        self.assertEqual(read(self.cache_file("aa")), before)
+        self.assertIn("aa=fresh", out)
+        self.assertEqual(self.all_calls(), self.per(2))  # the CLI lists are refreshed every run
+        self.age("aa", 7)
+        code, out = self.run_daily_here(key=KEY)
+        self.assertEqual((code, self.aa.calls), (0, [1, 2, 1, 2]), out)
+        self.assertIn("aa=ok", out)
+
+    def test_an_aa_failure_when_stale_is_exit_1_and_the_lists_are_still_written(self):
+        self.aa.fail = TimeoutError("timed out")
+        code, out = self.run_daily_here(key=KEY)
+        self.assertEqual(code, 1, out)
+        self.assertIn("aa=error", out)
+        self.assertEqual(sorted(self.local_of(self.projects[0])["available"]), list(VENDORS))
+
+    def test_weekly_is_the_same_job(self):
+        code, out = self.run_daily_here(flag="--weekly")
+        self.assertEqual(code, 0, out)
+        self.assertIn("weekly: exit=0 refresh claude=ok google=ok openai=ok aa=skipped", out)
+        self.assertEqual(sorted(self.local_of(self.projects[1])["available"]), list(VENDORS))
+
+    def test_daily_excludes_the_other_modes(self):
+        for argv in (["--daily", "--weekly"], ["--daily", "--from-cache"], ["--daily", "--write-available"]):
+            with self.subTest(argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    mc.main(argv)
+                self.assertEqual(ctx.exception.code, 2)
+
+
+class DailySafetyTest(DailyBase):
+    """What the daily job must not write unattended, and where its children write."""
+    OLD = {"checked": "2026-01-02", "ids": ["gemini-4-argon-high", "gemini-3.8-flash-low"]}
+
+    def seed(self):
+        for proj in self.projects:
+            write(self.local_path(proj), json.dumps({"available": {"google": dict(self.OLD)}}))
+
+    def google_says(self, text):
+        path = os.path.join(self.tmp, "agy-reply.txt")
+        write(path, text)
+        self.fixtures = {"google": path}
+
+    def test_the_parsers_drop_blank_and_malformed_ids(self):
+        self.assertEqual(mc.parse_agy("\tPlease sign in\n")[0], [])
+        self.assertEqual(mc.parse_agy(" \tx\nID\tName\nok-id\tOk\nhas space\tX\n")[0], ["ok-id"])
+        self.assertFalse(mc.valid_id("gpt-x\n"))
+        self.assertTrue(mc.valid_id("claude-opus-5-5@agy"))
+        payload = {"models": [{"slug": "", "visibility": "list"}, {"slug": " ", "visibility": "list"},
+                              {"slug": 5, "visibility": "list"}, {"slug": "gpt-y\n", "visibility": "list"},
+                              {"slug": "gpt-x", "visibility": "list"}]}
+        self.assertEqual(mc.parse_codex(json.dumps(payload))[0], ["gpt-x"])
+        self.assertEqual(mc.listing_for("google", {"ids": ["", "a-b"], "models": {"": {}}}, self.models)["ids"], ["a-b"])
+
+    def test_a_signed_out_reply_with_exit_0_is_an_error_and_writes_nothing(self):
+        self.run_daily_here()  # a good cache first
+        before = read(self.cache_file("google"))
+        self.seed()
+        self.google_says("\tPlease sign in\n")
+        code, out = self.run_daily_here()
+        self.assertEqual(code, 1, out)
+        self.assertIn("google=error", out)
+        self.assertEqual(read(self.cache_file("google")), before)  # cache not replaced
+        for proj in self.projects:
+            local = self.local_of(proj)
+            self.assertEqual(local["available"]["google"], self.OLD)  # ids and checked survive
+            self.assertIn("claude", local["available"])  # the others were written
+
+    def test_a_list_without_any_registered_model_is_held(self):
+        self.seed()  # a good previous list
+        self.google_says("gemini-9-unknown-high\tSomething\n")
+        code, out = self.run_daily_here()
+        self.assertEqual(code, 1, out)
+        self.assertIn("google=ok", out)  # the CLI answered; the project run holds the list
+        for proj in self.projects:
+            local = self.local_of(proj)
+            self.assertEqual(local["available"]["google"], self.OLD)  # ids and checked survive
+            self.assertEqual(local["available"]["claude"]["checked"], mc.utcnow().strftime("%Y-%m-%d"))
+            self.assertIn("available.google not written", read(os.path.join(proj, ".tagteam", "collect.log")))
+        self.assertRegex(self.log(), r"project \S+ exit=1")
+
+    def test_a_first_run_with_a_header_only_reply_writes_nothing(self):
+        for reply in ("ID\tName\n", "Model\tLabel\nsomething-else\tX\n"):
+            with self.subTest(reply):
+                for proj in self.projects:
+                    write(self.local_path(proj), json.dumps({"plans": {"claude": "max"}}))
+                self.google_says(reply)
+                code, out = self.run_daily_here()
+                self.assertEqual(code, 1, out)
+                for proj in self.projects:
+                    self.assertNotIn("google", self.local_of(proj).get("available", {}))  # still no list: unknown
+
+    def test_a_list_of_stand_ins_only_is_written(self):
+        self.seed()
+        self.google_says("claude-opus-5-5-high\tClaude Opus 5.5 (High)\n")
+        code, out = self.run_daily_here()
+        self.assertEqual(code, 0, out)
+        got = self.local_of(self.projects[0])["available"]["google"]
+        self.assertEqual((got["ids"], got["checked"]), (["claude-opus-5-5-high"], mc.utcnow().strftime("%Y-%m-%d")))
+
+    def test_an_orchestrator_id_alone_counts_as_known(self):
+        orch = sorted(self.models["orchestrators"])[0]
+        self.google_says("%s\tOrchestrator\n" % orch)
+        code, out = self.run_daily_here()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.local_of(self.projects[0])["available"]["google"]["ids"], [orch])
+
+    def test_inherited_overrides_do_not_reach_the_children(self):
+        elsewhere_cfg, elsewhere_state = os.path.join(self.tmp, "elsewhere-cfg"), os.path.join(self.tmp, "elsewhere-state")
+        os.makedirs(elsewhere_cfg)
+        shutil.copy(os.path.join(TAGTEAM, "models.json"), elsewhere_cfg)
+        env = dict(self.cli_env(), TAGTEAM_AA_API_KEY="", TAGTEAM_CONFIG_DIR=elsewhere_cfg,
+                   TAGTEAM_STATE_DIR=elsewhere_state, TAGTEAM_WRITE_AVAILABLE="claude")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out):
+            code = mc.main(["--daily"])
+        self.assertEqual(code, 0, out.getvalue())
+        for proj in self.projects:
+            self.assertEqual(self.proposal_of(proj)["project"], proj.replace("\\", "/"))
+            self.assertEqual(sorted(self.local_of(proj)["available"]), list(VENDORS))
+        self.assertEqual(os.listdir(elsewhere_cfg), ["models.json"])
+        self.assertFalse(os.path.exists(elsewhere_state))
+        env = mc.child_env(TAGTEAM_HOME="h")
+        for name in ("TAGTEAM_CONFIG_DIR", "TAGTEAM_STATE_DIR", "TAGTEAM_WRITE_AVAILABLE", "TAGTEAM_AA_API_KEY"):
+            self.assertNotIn(name, env)
+
+
+class AvailabilityNotProposedTest(CacheBase):
+    def test_a_manual_from_cache_run_leaves_models_local_alone(self):
+        self.run_main()
+        local = os.path.join(self.cfg, "models.local.json")
+        write(local, json.dumps({"available": {"google": {"checked": "2026-01-02", "ids": ["x"]}}}))
+        before = read(local)
+        code, text = self.run_main("--from-cache")
+        self.assertEqual(code, 0, text)
+        self.assertEqual(read(local), before)
+        code, text = self.run_main("--from-cache", extra_env={mc.WRITE_AVAILABLE_VAR: "claude openai"})
+        self.assertEqual(code, 0, text)
+        got = json.loads(read(local))["available"]
+        self.assertEqual(got["google"], {"checked": "2026-01-02", "ids": ["x"]})  # not named: untouched
+        self.assertEqual(sorted(got), ["claude", "google", "openai"])
+
+    def test_list_changes_alone_make_no_proposal_and_no_notice(self):
+        write(os.path.join(self.cfg, "models.local.json"), json.dumps({"available": {}}))  # every id is new here
+        code, text = self.run_main()
+        self.assertEqual(code, 0, text)
+        prop = self.proposal()
+        self.assertEqual(prop["changes"], [])
+        self.assertTrue(prop["available"])
+        sys.path.insert(0, TAGTEAM)
+        import role_guard
+        with mock.patch.dict(os.environ, {"TAGTEAM_STATE_DIR": self.state}):
+            self.assertIsNone(role_guard.model_update_notice({"cwd": self.tmp}))
+        listing = mc.listing_for("openai", json.loads(read(self.cache_file("openai")))["listing"], self.models)
+        self.assertIn("now_available", {c["kind"] for c in mc.compare("openai", listing, self.models, {})})
+
+
 class VersionLineTest(unittest.TestCase):
     def test_the_installer_can_read_the_collector_schema(self):
         with open(os.path.join(TAGTEAM, "models_collect.py"), encoding="utf-8") as f:
             hits = re.findall(r"^COLLECTOR_SCHEMA = (\d+)$", f.read(), re.M)
-        self.assertEqual(hits, ["2"])
-        self.assertEqual(mc.COLLECTOR_SCHEMA, 2)
+        self.assertEqual(hits, ["3"])
+        self.assertEqual(mc.COLLECTOR_SCHEMA, 3)
 
     def test_the_collector_imports_only_the_standard_library_and_state(self):
         with open(os.path.join(TAGTEAM, "models_collect.py"), encoding="utf-8") as f:

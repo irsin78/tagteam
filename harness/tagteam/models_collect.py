@@ -5,25 +5,31 @@
   models_collect.py --write-bench [--timeout 60] [--refresh]
   models_collect.py --write-available [--timeout 60] [--refresh]
   models_collect.py --from-cache [--project DIR]
-  models_collect.py --weekly [--timeout 60]
+  models_collect.py --daily [--timeout 60]      (--weekly: the same, kept for tasks registered before --daily)
 
-No LLM and no model run; it never edits models.json or models.local.json. What each mode reads and writes, the change
-kinds and the apply step: docs/manual.md, section 8. The Artificial Analysis key (TAGTEAM_AA_API_KEY) is never written
+No LLM and no model run; it never edits models.json. It writes models.local.json only for `available` (--write-available,
+and --from-cache for the vendors the daily job names in TAGTEAM_WRITE_AVAILABLE). What each mode reads and writes, the
+change kinds and the apply step: docs/manual.md, section 8. The Artificial Analysis key (TAGTEAM_AA_API_KEY) is never written
 anywhere. Ids in models.json "orchestrators" are known to the collector and never reported as new models.
 Data source: Artificial Analysis (https://artificialanalysis.ai/).
 
 Network results (the vendor CLI lists and the Artificial Analysis rows) live in one cache per machine, in
 ~/.tagteam/cache/ (TAGTEAM_HOME replaces ~/.tagteam). A cache younger than CACHE_MAX_AGE_DAYS is used without any
 network call; an older or missing one is refreshed under ~/.tagteam/refresh.lock. --refresh refreshes regardless of age.
---from-cache never touches the network. --weekly is the machine-wide weekly job (run from ~/.tagteam/bin/, beside a copy
-of state.py, so it imports nothing from a project): it refreshes every cache, then runs each registered project's own
-collector with --from-cache and logs the results to ~/.tagteam/weekly.log.
-Exit: 0 collected, 1 some vendor error or missing (or bench error, or a weekly project failed), 2 usage or
-config error, 3 every vendor CLI failed (--weekly: every refresh failed).
+--from-cache never touches the network. --daily is the machine-wide daily job (run from ~/.tagteam/bin/, beside a copy
+of state.py, so it imports nothing from a project): it refreshes every CLI listing, the Artificial Analysis cache only
+when it is older than CACHE_MAX_AGE_DAYS and the key is set, then runs each registered project's own collector with
+--from-cache, which writes the project's proposal and the `available` lists of the vendors refreshed in this run, and logs
+the results to ~/.tagteam/weekly.log (the name predates the daily job).
+A proposal carries no availability kinds (AVAILABILITY_KINDS): the lists are written without a human, so only changes
+that concern models.json are proposed.
+Exit: 0 collected, 1 some vendor error or missing (or bench error, or a daily project failed), 2 usage or
+config error, 3 every vendor CLI failed (--daily: every refresh failed).
 Config dir: next to this script (TAGTEAM_CONFIG_DIR in tests).
 """
 # The installer reads this line to decide whether a copy in ~/.tagteam/bin/ is older than the project's collector.
-COLLECTOR_SCHEMA = 2
+# 3: --daily and TAGTEAM_WRITE_AVAILABLE; 2: --weekly and --from-cache. Keep the line bare: the installer matches it whole.
+COLLECTOR_SCHEMA = 3
 
 import argparse
 import contextlib
@@ -44,7 +50,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import state as statelib  # noqa: E402  (`state` is a local name in main; the only module copied beside the weekly copy)
+import state as statelib  # noqa: E402  (`state` is a local name in main; the only module copied beside the daily job's copy)
 
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 SUFFIX = re.compile(r"^(.*)-(%s)$" % "|".join(EFFORTS))
@@ -63,9 +69,16 @@ ATTEMPTS_FILE = "attempts.json"
 KEY_VAR = "TAGTEAM_AA_API_KEY"
 LOCK_WAIT_SECONDS = 5 * 60      # how long to wait for another refresh before reading the cache as it is
 LOCK_POLL_SECONDS = 5
-PROJECT_TIMEOUT = 120           # --weekly: seconds one project's --from-cache run may take
+PROJECT_TIMEOUT = 120           # --daily: seconds one project's --from-cache run may take
+# --daily -> each project's --from-cache run: the vendors whose listing this run refreshed, space-separated. Only those get
+# their `available` list written; a vendor whose refresh failed keeps the list it had. An environment variable, not a
+# flag, so that a project collector older than schema 3 ignores it instead of failing on an unknown argument.
+WRITE_AVAILABLE_VAR = "TAGTEAM_WRITE_AVAILABLE"
+# Change kinds that only reflect a CLI listing. The daily job writes the listing into models.local.json, so these never
+# reach a proposal (compare() still reports them). missing_registered and efforts_dropped stay: they concern models.json.
+AVAILABILITY_KINDS = ("now_available", "no_longer_available")
 ISO = "%Y-%m-%dT%H:%M:%SZ"
-# CLI executable per vendor when no models.json is at hand (the weekly copy in ~/.tagteam/bin/ has none).
+# CLI executable per vendor when no models.json is at hand (the daily job's copy in ~/.tagteam/bin/ has none).
 DEFAULT_CLI = {"claude": "claude", "openai": "codex", "google": "agy"}
 
 
@@ -93,6 +106,18 @@ def grade_for(index, floors):
     return "C"
 
 
+# A model id a CLI may list: a letter or digit first, then letters, digits and . _ : @ / -. A blank or otherwise malformed
+# entry (agy printing "\tPlease sign in" with exit 0) is dropped; a listing left with no id is an error.
+VALID_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]*")
+
+
+HEADER_IDS = {"id", "model", "model id", "name"}  # a table header row some CLI versions may print
+
+
+def valid_id(value):
+    return isinstance(value, str) and VALID_ID.fullmatch(value) is not None
+
+
 def parse_codex(text, models=None):
     """slug -> {"efforts", "label"} for models with visibility list; ultra is never offered."""
     out = {}
@@ -100,7 +125,7 @@ def parse_codex(text, models=None):
     if not isinstance(data, dict) or not isinstance(data.get("models"), list)             or not all(isinstance(m, dict) for m in data["models"]):
         raise ValueError("unexpected codex payload: need an object with a models list of objects")
     for m in data["models"]:
-        if m.get("visibility") == "list" and m.get("slug"):
+        if m.get("visibility") == "list" and valid_id(m.get("slug")):
             levels = [x.get("effort") for x in m.get("supported_reasoning_levels") or []]
             out[m["slug"]] = {"efforts": [e for e in levels if e in EFFORTS], "label": m.get("display_name", "")}
     return list(out), out
@@ -112,6 +137,8 @@ def parse_agy(text, models=None):
         if "\t" not in line:
             continue
         cid, label = (p.strip() for p in line.split("\t", 1))
+        if not valid_id(cid) or cid.lower() in HEADER_IDS:
+            continue
         ids.append(cid)
         hit = SUFFIX.match(cid)
         base, effort = (hit.group(1), hit.group(2)) if hit else (cid, None)
@@ -175,7 +202,8 @@ def listing_for(vendor, raw, models):
     if vendor == "claude":
         ids, info = claude_ids(raw["families"], models), {}
     else:
-        ids, info = raw["ids"], raw["models"]
+        ids = [i for i in raw["ids"] if valid_id(i)]  # an older cache may hold an entry the parsers now drop
+        info = {k: v for k, v in raw["models"].items() if valid_id(k)}
     if not ids:
         raise ValueError("no models parsed from output")
     return {"ids": ids, "models": info}
@@ -229,9 +257,14 @@ def run_cli(cmd, timeout, cwd=None, env=None):
     return proc.returncode, out, err
 
 
+# Per-project overrides (tests, a manual run): a child of the daily job works on its own project, so it never inherits them.
+PROJECT_OVERRIDES = ("TAGTEAM_CONFIG_DIR", "TAGTEAM_STATE_DIR", WRITE_AVAILABLE_VAR)
+
+
 def child_env(**extra):
-    """The environment of a child process: ours without the Artificial Analysis key, which no child needs."""
-    env = {k: v for k, v in os.environ.items() if k != KEY_VAR}
+    """The environment of a child process: ours without the Artificial Analysis key, which no child needs, and without
+    the per-project overrides, which would send every project's writes to one place."""
+    env = {k: v for k, v in os.environ.items() if k != KEY_VAR and k not in PROJECT_OVERRIDES}
     env.update(extra)
     return env
 
@@ -891,15 +924,52 @@ def write_available(cdir, timeout, home, force, since):
         if listing:
             got[vendor] = {"checked": entry["fetched"][:10], "ids": listing["ids"]}
     print(cache_line(home, vendors))
-    if got:
-        try:  # reload: keep edits made while the CLIs were answering
-            local = load(os.path.join(cdir, "models.local.json"), False)
-        except (OSError, ValueError) as exc:
-            warn("models.local.json changed and is unreadable: %s" % exc)
-            return 2
-        local.setdefault("available", {}).update(got)
-        write_json(os.path.join(cdir, "models.local.json"), local)
-        print("wrote available for %s to models.local.json" % ", ".join(sorted(got)))
+    return store_available(cdir, got)
+
+
+def registered_cli_ids(vendor, models):
+    """The ids a vendor CLI lists for this project's models of that vendor in models.json: every registered model
+    (stand-ins with fallback_only included) at each of its efforts, and the vendor's built-in orchestrator ids."""
+    arg = models["vendors"][vendor]["model_arg"]
+    ids = {arg.format(model=cli_id(mid, m), effort=e) for mid, m in models["models"].items()
+           if m.get("vendor") == vendor for e in efforts_of(m)}
+    return ids | {oid for oid, o in (models.get("orchestrators") or {}).items() if o.get("vendor") == vendor}
+
+
+def unattended_available(got, models):
+    """-> (lists safe to write without a human, {vendor: reason} held back). A list is written unattended only when it
+    names at least one id models.json knows for that vendor. Anything else (a header or a sign-in line read as a list)
+    is held, whatever the previous list was: the previous ids and `checked` stay, and with no previous list there is
+    still none, so the router keeps treating the vendor as unknown."""
+    safe, held = {}, {}
+    for vendor, entry in got.items():
+        if set(entry["ids"]) & registered_cli_ids(vendor, models):
+            safe[vendor] = entry
+        else:
+            held[vendor] = "the new list names no model registered for %s; nothing written" % vendor
+    return safe, held
+
+
+def store_available(cdir, got):
+    """Write {vendor: {"checked", "ids"}} into models.local.json `available`, leaving every other key and vendor as it is.
+    -> 0 written (or nothing to write), 2 models.local.json unreadable or unwritable (file untouched)."""
+    if not got:
+        return 0
+    path = os.path.join(cdir, "models.local.json")
+    try:  # reload: keep edits made while the CLIs were answering
+        local = load(path, False)
+    except (OSError, ValueError) as exc:
+        warn("models.local.json changed and is unreadable: %s" % exc)
+        return 2
+    if not isinstance(local.get("available"), dict):
+        local["available"] = {}
+    local["available"].update(got)
+    try:
+        write_json(path, local)
+    except OSError as exc:
+        warn("models.local.json not written: %s" % exc)
+        return 2
+    print("wrote available for %s to models.local.json" % ", ".join(sorted(got)))
     return 0
 
 
@@ -964,12 +1034,14 @@ def weekly_log(home, text):
         pass
 
 
-def run_project(proj, script, home):
+def run_project(proj, script, home, refreshed=()):
     """Run one project's own collector on the caches. -> (exit code or -1, one line of what it said). The child gets
-    no AA key (it reads the caches only) and the absolute machine folder (it runs in the project folder)."""
+    no AA key (it reads the caches only), the absolute machine folder (it runs in the project folder) and the vendors
+    refreshed in this run, whose `available` lists it writes."""
+    env = child_env(TAGTEAM_HOME=home, **{WRITE_AVAILABLE_VAR: " ".join(sorted(refreshed))})
     try:
         code, out, err = run_cli([sys.executable, script, "--from-cache", "--project", proj], PROJECT_TIMEOUT,
-                                 cwd=proj, env=child_env(TAGTEAM_HOME=home))
+                                 cwd=proj, env=env)
     except subprocess.TimeoutExpired:
         return -1, "timeout after %ss" % PROJECT_TIMEOUT
     except OSError as exc:
@@ -978,17 +1050,22 @@ def run_project(proj, script, home):
     return code, scrub(re.sub(r"^exit=-?\d+ ", "", lines[-1] if lines else "")[:200])
 
 
-def weekly(args, home, since):
-    """--weekly: refresh every cache, then let each registered project write its proposal from the caches.
+def daily(args, home, since, name="daily"):
+    """--daily (and its alias --weekly, `name` in the summary line): refresh every CLI listing, and the Artificial
+    Analysis cache when it is stale and the key is set; then let each registered project write its proposal and the
+    `available` lists of the refreshed vendors from the caches.
     Exit 0 all well, 1 a refresh or a project failed, 3 every refresh failed."""
     key = os.environ.get("TAGTEAM_AA_API_KEY", "").strip()
-    items = sorted(LISTERS) + (["aa"] if key else [])
+    aa_entry = read_cache(home, "aa") if key else None
+    aa_due = bool(key) and (aa_entry is None or not is_fresh(aa_entry))
+    items = sorted(LISTERS) + (["aa"] if aa_due else [])
     results, busy = refresh_caches(home, items, key, args.timeout, True, since)
     outcome = {}
     for item in items:
         outcome[item] = results[item][0]["status"] if item in results else ("error" if busy else "ok")
     failed = [i for i in items if outcome[i] != "ok"]
-    shown = dict(outcome, **({} if key else {"aa": "skipped"}))
+    refreshed = [v for v in sorted(LISTERS) if outcome[v] == "ok"]
+    shown = dict(outcome, **({} if aa_due else {"aa": "fresh" if key else "skipped"}))
     order = sorted(LISTERS) + ["aa"]
     why = "".join("; %s: %s" % (i, results[i][0]["detail"]) for i in order if i in results and results[i][0].get("detail"))
     weekly_log(home, "refresh %s%s%s" % (" ".join("%s=%s" % (i, shown[i]) for i in order),
@@ -1010,7 +1087,7 @@ def weekly(args, home, since):
             removed.add(norm_path(proj))
             weekly_log(home, "project %s removed from the list: %s" % (proj, reason))
             continue
-        result, note = run_project(proj, script, home)
+        result, note = run_project(proj, script, home, refreshed)
         last[norm_path(proj)] = {"at": iso(datetime.now(timezone.utc)), "exit": result}
         if result != 0:
             project_failed += 1
@@ -1018,8 +1095,8 @@ def weekly(args, home, since):
         weekly_log(home, "project %s exit=%d %s" % (proj, result, note))
     if (last or removed) and not save_project_results(home, last, removed):
         code = max(code, 1)
-    summary = "weekly: exit=%d refresh %s projects=%d failed=%d removed=%d" % (
-        code, " ".join("%s=%s" % (i, shown[i]) for i in order), len(last), project_failed, len(removed))
+    summary = "%s: exit=%d refresh %s projects=%d failed=%d removed=%d" % (
+        name, code, " ".join("%s=%s" % (i, shown[i]) for i in order), len(last), project_failed, len(removed))
     if not stdout_is(os.path.join(home, "weekly.log")):  # launchd and cron send stdout to weekly.log already
         weekly_log(home, summary)  # the Windows task keeps no stdout at all
     print(summary)
@@ -1046,14 +1123,16 @@ def main(argv):
     modes.add_argument("--write-bench", action="store_true")
     modes.add_argument("--write-available", action="store_true")
     modes.add_argument("--from-cache", action="store_true", help="write the proposal from the cache, no network")
-    modes.add_argument("--weekly", action="store_true", help="the machine-wide weekly job")
+    modes.add_argument("--daily", action="store_true",
+                       help="the machine-wide daily job: CLI lists daily, Artificial Analysis when its cache is stale")
+    modes.add_argument("--weekly", action="store_true", help="the same as --daily (tasks registered before --daily)")
     args = ap.parse_args(argv)
     if args.refresh and args.from_cache:
         ap.error("--refresh cannot be combined with --from-cache")
     since = time.time()
     home = tagteam_home()
-    if args.weekly:
-        return weekly(args, home, since)
+    if args.daily or args.weekly:
+        return daily(args, home, since, "daily" if args.daily else "weekly")
     here = os.path.dirname(os.path.abspath(__file__))
     cdir = os.environ.get("TAGTEAM_CONFIG_DIR") or here
     if args.write_bench:
@@ -1110,6 +1189,7 @@ def main(argv):
         for vendor in sorted(models["vendors"]):
             changes += compare_bench(vendor, entries, models, bench["index_version"], now, stored)
         changes = merge_new_models(changes)
+    changes = [c for c in changes if c["kind"] not in AVAILABILITY_KINDS]  # written by the daily job, never proposed
     changes.sort(key=lambda c: (c["kind"], c["vendor"], c.get("model") or c.get("id"),
                                 c.get("metric") or "", c.get("effort") or ""))
     write_json(proposal, {"schema": 1, "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -1121,6 +1201,14 @@ def main(argv):
     code = 3 if targets and len(failed) == len(targets) else (1 if failed else 0)
     if bench["status"] == "error":
         code = max(code, 1)
+    if args.from_cache and WRITE_AVAILABLE_VAR in os.environ:  # the daily job: the vendors it refreshed just now
+        named = set(os.environ[WRITE_AVAILABLE_VAR].split())
+        safe, held = unattended_available({v: a for v, a in avail.items() if v in named}, models)
+        for vendor, why in sorted(held.items()):
+            warn("available.%s not written: %s" % (vendor, why))
+            log(state, "available.%s not written: %s" % (vendor, why))
+        if store_available(cdir, safe) != 0 or held:
+            code = max(code, 1)
     summary = "exit=%d %s bench=%s changes=%d" % (
         code, " ".join("%s=%s" % (v, c["status"]) for v, c in cli.items()), bench["status"], len(changes))
     log(state, summary)

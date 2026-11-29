@@ -105,9 +105,8 @@ class CollectTest(unittest.TestCase):
     def test_real_registry_against_real_lists(self):
         code, prop = self.collect()
         self.assertEqual(code, 0)
-        self.assertEqual(self.kinds(prop), ["now_available"])  # nothing known on this machine yet
-        for c in prop["changes"]:
-            self.assertNotIn(c["kind"], ("missing_registered", "efforts_dropped", "new_model"))
+        self.assertEqual(self.kinds(prop), [])  # every listed model is registered; availability is never proposed
+        self.assertEqual(sorted(prop["available"]), ["claude", "google", "openai"])
 
     def test_each_change_kind(self):
         models = copy.deepcopy(self.models)
@@ -264,8 +263,7 @@ class CollectTest(unittest.TestCase):
         _, prop = self.collect(claude=self.cli(path))
         self.assertNotIn("claude-fable-5-2", prop["available"]["claude"]["ids"])
         self.assertIn("claude-opus-5-5", prop["available"]["claude"]["ids"])
-        gone = [c for c in prop["changes"] if c["kind"] == "no_longer_available" and c["vendor"] == "claude"]
-        self.assertEqual([c["model"] for c in gone], ["claude-fable-5-2"])
+        self.assertFalse([c for c in prop["changes"] if c["kind"] in mc.AVAILABILITY_KINDS])  # written, not proposed
 
     def test_write_available_updates_local_only(self):
         self.local({"plans": {"claude": "max"}, "available": {"google": {"ids": ["old"]}}})

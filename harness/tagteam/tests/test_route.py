@@ -303,11 +303,12 @@ class RouteTest(RouteBase):
 
     def test_a_stale_or_undated_list_is_unknown_not_evidence(self):
         flash = self.FLASH_ONLY["google"]["ids"]
-        r = self.agy_implement({"available": {"google": {"checked": self.days_ago(1), "ids": flash}}})  # fresh: free is inferred
-        self.assertIn("plan_inferred_free:google", r["reason"])
-        self.assertNotIn("available_stale:google", r["reason"])
-        self.assertPick((0, r), "gpt-6.2-sol", "low")
-        for checked in (self.days_ago(15), "2020-01-01", None, "yesterday", 5, self.days_ago(-1), self.days_ago(-30)):
+        for days in (1, 3):  # the daily job writes it; three days is still fresh
+            r = self.agy_implement({"available": {"google": {"checked": self.days_ago(days), "ids": flash}}})  # fresh: free is inferred
+            self.assertIn("plan_inferred_free:google", r["reason"])
+            self.assertNotIn("available_stale:google", r["reason"])
+            self.assertPick((0, r), "gpt-6.2-sol", "low")
+        for checked in (self.days_ago(4), self.days_ago(15), "2020-01-01", None, "yesterday", 5, self.days_ago(-1), self.days_ago(-30)):
             with self.subTest(checked):
                 # stale Flash-only, plan named pro: nothing inferred from the list, Hydrogen counts as offered
                 self.local({"plans": {"google": "pro"}, "available": {"google": {"checked": checked, "ids": flash}}}, stamp=False)

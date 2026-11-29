@@ -97,7 +97,7 @@ Other things the installer does:
 | `.gitignore` | Adds `.claude/tagteam/models.local.json`, `.claude/tagteam/bench.local.json`, `.claude/tagteam/install.local.json`, `.codex/hooks.json`, `.agents/hooks.json` and `.tagteam/`. |
 | Line endings | A file whose content differs from the new one only in `\r\n` versus `\n` (a clone with `core.autocrlf=true`) is reported `kept` and not rewritten, so `--update` makes no change that git shows. Only valid UTF-8 text without a NUL byte is compared this way; any other file is compared exactly. |
 | State folder | Moves records of an old `<git common dir>/tagteam/` into `.tagteam/` once (section 2). |
-| Weekly check | On by default. The line `Model list check: weekly\|off` in `## Project policy` of `AGENTS.md` decides (a missing line means `weekly`); install and `--update` apply it. `weekly` puts the project into the machine's weekly check: it updates the collector copy in `~/.tagteam/bin/`, lists the project in `~/.tagteam/projects.json`, registers the machine's one weekly task when it is missing, and removes this project's own task from an older install. `off` takes the project out again (section 8.2). |
+| Weekly check | On by default. The line `Model list check: weekly\|off` in `## Project policy` of `AGENTS.md` decides (a missing line means `weekly`); install and `--update` apply it. `weekly` (the word predates the daily job) puts the project into the machine's check: it updates the collector copy in `~/.tagteam/bin/`, lists the project in `~/.tagteam/projects.json`, registers the machine's one daily task when it is missing or still weekly, and removes this project's own task from an older install. `off` takes the project out again (section 8.2). |
 
 ### 1.1 Check
 
@@ -132,7 +132,8 @@ a failure ends with `check: FAILED` (exit code 1), otherwise `check: ok`.
 - **weekly check**: information only, it never fails the check. `weekly check: machine task registered|missing`,
   `weekly check: this project registered|not registered`, `weekly check: cache claude 0d, google 0d, aa 2d` (the age of
   each cache file, or `none`), and `WARN weekly check: <n> per-project task(s) left from an older install (removed when each
-  project is updated)`. With policy `weekly`, a missing machine task or a project that is not registered is a WARN too.
+  project is updated)`, and `WARN weekly check: the machine task tagteam-models still runs weekly` (an older install; `--update` or
+  `--schedule` registers it daily). With policy `weekly`, a missing machine task or a project that is not registered is a WARN too.
   What the scheduler or the registry could not tell is printed `unverified`; the check reads and changes nothing there.
 - **live** (`--live`, uses tokens): runs the real CLI once as a marked worker and requires a valid role record. On Codex
   run it only after trusting the hooks (section 1.2): untrusted hooks write no record. On agy it starts `agy -p` with the
@@ -526,7 +527,7 @@ to the next vendor as before.
 |---|---|
 | `plans.<vendor>` | optional. The levels are `none` < `free` < `pro` < `ultra` (case ignored); `max` reads as `ultra`, so an older file keeps working. An unknown word counts as no entry. `none` removes the vendor; `free` moves it last in the default order (not the host vendor for `design`, `implement` and `read`); a model whose `min_plan` is above the vendor's plan is never routed. A vendor with no entry: claude and openai count as `pro`, google is inferred (below). An entry always wins over the inference. Whether the CLI lists a model is judged separately, through `available` (no fresh list: assumed to offer everything) |
 | `models.<id>.enabled` | `false` hides a model; `true` skips the `available` check for it |
-| `available.<vendor>.ids` | ids the vendor CLI really offers (`checked` records the date); written by `--write-available` |
+| `available.<vendor>.ids` | ids the vendor CLI really offers (`checked` records the date); written by the daily machine job (section 8.2) and by `--write-available` |
 | `roles.<role>` | `model`, `effort`, `vendor`, `grade` to pin for a role; optional `hosts` (list of host names) limits the whole entry to those hosts. Session start shows each pin as `TAGTEAM: pin <role> - <model or vendor> [<effort>] [grade <grade>] (hosts: <list, all or none>)` (an entry with only effort or grade prints `effort <e>` / `grade <g>`) |
 | `tasks.<name>` | `{about, base, vendor?, model?, effort?, grade?}`: a preference for one kind of work (for example web pages on one vendor), used by `route.py --task <name>` on top of the `base` role; an unusable preference falls back to the role and the result says `task_applied: false`. Session start lists each `about` as `TAGTEAM: task <name> - <about> (route.py --task <name>)` |
 
@@ -556,13 +557,13 @@ judged by availability alone and count as `pro` when no plan is named. Google, w
 fresh `available` list (from `agy models`): an id of a `min_plan: ultra` model means `ultra`, otherwise a Pro-class id means
 `pro`, otherwise (an empty list included) `free`. Pro-class is read from `models.json`: the built-in orchestrator ids
 (`orchestrators`) and every effort of a model that reaches grade A at some effort. With no fresh list (missing, or `checked` older
-than 14 days, in the future or unreadable) nothing can be inferred and google counts as `free`: models that need `pro` or `ultra`
+than 3 days, in the future or unreadable) nothing can be inferred and google counts as `free`: models that need `pro` or `ultra`
 (Carbon, `pro`) drop out, and google moves last in the default order (on `--host agy` it stays first for `design`, `implement`
 and `read`). The route's `reason` gets `plan_free_last:google` (not in that host-first case), with
 `plan_inferred_free:google` when it is the inference (also in the host-first case), and `available_stale:<vendor>` for a stale list. A list that is
-missing or stale still counts as offering everything to a vendor whose plan is named or is `pro`. Keeping the list fresh is the
-job of the `model-update` skill: the session-start notice announces a pending proposal, and applying it copies the proposal's
-`available` lists into `models.local.json` (`models_collect.py --write-available` does it by hand). Set `plans.google` to `pro`,
+missing or stale still counts as offering everything to a vendor whose plan is named or is `pro`. The daily machine job keeps
+the list fresh: it writes each project's `available` lists without asking (section 8.2), so a list is stale only after a few
+days without a run (`models_collect.py --write-available` does it by hand). Set `plans.google` to `pro`,
 `ultra` (or `max`) to turn the inference off for a machine where it is wrong.
 
 ### 5.3 Exhaustion
@@ -671,8 +672,8 @@ the named machine-local files and the link markers are still compared (the paths
   this checkout, **the orchestrator included**: do not edit the control plane yourself while a worker runs.
 - A setting file that changed, or a hook file changed in a `--read-only` run, only gives a `WARNING:` line. Setting files
   change when the host writes an "always allow" approval, or when someone runs the collector with `--write-available` or
-  `--write-bench` (the installer does it too); the scheduled weekly run writes a proposal under the state folder and none
-  of these files. A read-only run that changed another
+  `--write-bench` (the installer does it too); the scheduled daily run writes a proposal under the state folder and the `available` lists of
+  `models.local.json`, none of the other files. A read-only run that changed another
   control-plane path gets `ERROR` if the git check also saw a write (`wrote_files`, exit 8), else a `WARNING`; it never
   gets exit 10.
 - In a linked worktree the main checkout is compared as well, and a change there only warns (it may be someone else's).
@@ -779,7 +780,7 @@ its terms require crediting it wherever the data is shown or shared. The values 
     python3 .claude/tagteam/models_collect.py --write-bench [--timeout 60] [--refresh]
     python3 .claude/tagteam/models_collect.py --write-available [--timeout 60] [--refresh]
     python3 .claude/tagteam/models_collect.py --from-cache [--project DIR]
-    python3 ~/.tagteam/bin/models_collect.py --weekly [--timeout 60]
+    python3 ~/.tagteam/bin/models_collect.py --daily [--timeout 60]
 
 Network results (the vendor CLI lists and the Artificial Analysis rows) are kept once per machine in `~/.tagteam/cache/`
 and shared by every project; section 8.3 has the layout and the rules. The first three commands (a manual run) read that
@@ -800,11 +801,14 @@ cache and fetch only what is older than 6 days or missing; `--refresh` fetches r
   the current proposal as handled.
 - `--from-cache` writes the same proposal from the cache alone and never touches the network, whatever the cache's age. A
   vendor with no cache is reported `error` with the detail `no cache`; with no Artificial Analysis cache `bench` is
-  `skipped`, with one `ok` plus `cached_at`. The weekly task runs this for each project.
-- `--weekly` is the machine task's command (section 8.2).
+  `skipped`, with one `ok` plus `cached_at`. The daily task runs this for each project, and then also writes `available` for
+  the vendors it names in `TAGTEAM_WRITE_AVAILABLE` (the ones it refreshed); without that variable `models.local.json` is
+  not touched.
+- `--daily` is the machine task's command (section 8.2); `--weekly` does the same, for a task registered before `--daily`.
 
-Change kinds in a proposal: `new_model`, `now_available`, `no_longer_available`, `efforts_dropped`, `missing_registered`,
-`bench_changed`, `bench_added`, `grade_changed`.
+Change kinds in a proposal: `new_model`, `efforts_dropped`, `missing_registered`, `bench_changed`, `bench_added`,
+`grade_changed`. List changes (a registered model now offered or no longer offered) are not proposed: the daily job writes
+the lists, and a proposal whose only difference would be a list is not announced.
 
 ### 8.1 Applying a proposal
 
@@ -820,19 +824,31 @@ days makes the start line warn that collection stopped; check the scheduled task
     python3 install.py <project dir> --schedule [--dry-run]
     python3 install.py <project dir> --unschedule [--dry-run]
 
-There is **one weekly task per machine**, not one per project: Monday 09:00, running
-`<python> ~/.tagteam/bin/models_collect.py --weekly` in the folder `~/.tagteam/`. Its name is fixed: `tagteam-models`
+There is **one daily task per machine**, not one per project: every day at 09:00, running
+`<python> ~/.tagteam/bin/models_collect.py --daily` in the folder `~/.tagteam/`. Its name is fixed: `tagteam-models`
 (Windows Task Scheduler), the launchd agent `net.tagteam.models` (macOS, `~/Library/LaunchAgents/net.tagteam.models.plist`),
-or a crontab line ending in `# tagteam-models` (Linux). One run refreshes the shared cache once (one listing per CLI, one
-Artificial Analysis fetch of at most 10 pages), then runs each registered project's own collector with `--from-cache`, so
-every project gets its own `model-update.json` from its own `models.json`, with no further network call (section 8.3).
+or a crontab line ending in `# tagteam-models` (Linux). One run refreshes every CLI list once (one listing per CLI) and the
+Artificial Analysis cache only when it is older than 6 days and the key is set (at most 10 pages; so about once a week), then
+runs each registered project's own collector with `--from-cache`, with no further network call (section 8.3): every project
+gets its own `model-update.json` from its own `models.json`, and the `available` lists in its `models.local.json` are
+replaced, with `checked` set to the day, for each vendor whose CLI list was refreshed in this run. A vendor whose refresh
+failed keeps its previous list; a vendor with plan `none` gets none. A task registered weekly by an older install is
+replaced by the daily one on the next install, `--update` or `--schedule`, and `--check` reports it until then. On Linux an
+older tagteam installer run from another project on the same machine may add a second, weekly crontab line for the same
+collector until a current installer runs again; that is harmless (the same job, run twice on that day), and the next current
+install leaves one line.
+The daily job writes a list only when it looks like a real answer: a CLI reply with no valid model id is a failed refresh
+(cache and lists stay; a header row is not an id), and a list that names no id `models.json` knows for that vendor (a
+registered model at one of its efforts, stand-ins included, or a built-in orchestrator id) is held whatever came before: the
+previous ids and `checked` stay (with no previous list there is still none, so the vendor stays unknown), and the project's
+run exits 1 with the reason in its `collect.log`.
 
 Install, `--update` and `--schedule` (policy `weekly`) do four things, all under `~/.tagteam/registry.lock`:
 
 1. Update the collector copy `~/.tagteam/bin/` (`models_collect.py` and `state.py`) when it is missing or incomplete, or this
    project's `COLLECTOR_SCHEMA` is not lower than the copy's. A project with an older collector never puts an older copy
-   back; the installer says so and leaves the copy. A project whose collector is older than schema 2 (no `--weekly` and
-   `--from-cache`) is refused with an error, and its own older task is left as it is.
+   back; the installer says so and leaves the copy. A project whose collector is older than schema 3 (no `--daily`) is refused
+   with an error, and its own older task is left as it is.
 2. List the project in `~/.tagteam/projects.json`.
 3. Register the machine task when it is missing (`--schedule` registers it again).
 4. Remove this project's own task from an older install (`tagteam-models-<8 hex digits>`, `net.tagteam.tagteam-models-<8
@@ -849,9 +865,9 @@ crontab line, as `  crontab  <line>`). Setting `TAGTEAM_SKIP_SCHEDULER` (to anyt
 the scheduler alone (CI, tests). `--check` reports the state (section 1.1).
 
 The key: the Windows task reads the user's environment, so set `TAGTEAM_AA_API_KEY` as a user-level variable if you want
-benchmark data. launchd (a plist is a plain file) and cron do not get the key. With no key the weekly run refreshes the CLI
+benchmark data. launchd (a plist is a plain file) and cron do not get the key. With no key the daily run refreshes the CLI
 lists only and leaves the Artificial Analysis cache as it is; a manual run that has the key (`models_collect.py --refresh`
-or `--write-bench`) fills that cache, and every project then reads it, the next weekly run included. Per-platform details:
+or `--write-bench`) fills that cache, and every project then reads it, the next daily run included. Per-platform details:
 [platform/](platform/windows.md).
 
 On macOS and Linux a launchd or cron job gets only `/usr/bin:/bin:/usr/sbin:/sbin`, so the installer gives the job its own
@@ -874,30 +890,33 @@ that folder and is made absolute once at the start of a run.
 | `cache/cli-<vendor>.json` | the vendor CLI's own list, its `--version` and the time fetched. Claude's is the list of model families; each project maps them to its ids |
 | `cache/aa.json` | the Artificial Analysis rows, `index_version`, the remaining-quota header and the time fetched |
 | `cache/attempts.json` | the last attempt of each item with its time and result, failures included |
-| `projects.json` | the registered projects: path, time added, and the last weekly result (`at`, `exit`) |
+| `projects.json` | the registered projects: path, time added, and the last daily result (`at`, `exit`) |
 | `bin/` | the collector copy the machine task runs: `models_collect.py` and `state.py`, nothing else |
 | `refresh.lock`, `registry.lock` | lock files (below); never deleted |
-| `weekly.log` | one line per weekly refresh and per project, plus the job's own output on macOS and Linux |
+| `weekly.log` | one line per daily refresh and per project, plus the job's own output on macOS and Linux (the name predates the daily job) |
 
 - **Freshness.** A cache file written less than 6 days ago is fresh and is used without any network call (CLI lists and
   Artificial Analysis are judged one by one). A stale or missing one is fetched again; a fetch that fails keeps the old file,
-  and a cache that cannot be written counts as a failed fetch. The weekly run refreshes everything, fresh or not.
+  and a cache that cannot be written counts as a failed fetch. The daily run refreshes every CLI list, fresh or not, and
+  Artificial Analysis only when stale (the log then says `aa=fresh`; `aa=skipped` without a key).
   `--refresh` does the same for a manual run.
 - **One fetch at a time.** A refresh holds an OS advisory lock on `refresh.lock` (`flock`, `msvcrt.locking`), so two
   sessions that start together fetch once; the other waits up to 5 minutes (polling every 5 seconds) and then reads the cache.
   The lock is released by the operating system when its process ends, however it ends. Every attempt is recorded in
   `attempts.json`: a run that began while another one was fetching and failed does not repeat the failed call, it reports that
   failure and keeps the old cache. `registry.lock` is the same kind of lock around every change of `projects.json`, taken by
-  the installer and by the weekly run.
+  the installer and by the daily run.
 - **Machine-level only.** The refresh looks the CLIs up by their default names on PATH (`claude`, `codex`, `agy`) and runs
   them in `~/.tagteam/`; no project's `models.json` decides what is cached. A project's comparison, registration and
   `plans` stay its own.
 - **The key.** Only a process that has `TAGTEAM_AA_API_KEY` fetches Artificial Analysis data; a run without it never writes or
   deletes `aa.json`. The key is never stored: it is removed from the environment of every child process (the CLIs, the
   project collectors) and replaced by `***` in everything the collector writes or prints (cache, proposal, logs).
-- **`--weekly`.** Refreshes everything (section above), then for each project in `projects.json` runs
+- **`--daily`** (and `--weekly`, the same). Refreshes as above, then for each project in `projects.json` runs
   `<python> <project>/.claude/tagteam/models_collect.py --from-cache --project <project>` (120 seconds each, the environment
-  without the key and with the absolute `TAGTEAM_HOME`). A project whose folder or collector is gone is removed from the
+  without the key and without `TAGTEAM_CONFIG_DIR` and `TAGTEAM_STATE_DIR`, so each project writes into its own folders, with
+  the absolute `TAGTEAM_HOME` and with `TAGTEAM_WRITE_AVAILABLE`, the vendors refreshed in this run).
+  A project collector older than schema 3 ignores that variable and writes no `available` lists. A project whose folder or collector is gone is removed from the
   list and the log says so. Each project's result is written back to `projects.json` as `last`. Exit: 0; 1 some refresh or a
   project failed; 3 every refresh failed.
 

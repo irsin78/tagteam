@@ -28,6 +28,7 @@ import tempfile
 import time
 import urllib.parse
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -2213,7 +2214,7 @@ def check(target, source=None, host=None, live=False, plat=None, runner=None):
     return 1 if failed else 0
 
 
-# ---- --schedule / --unschedule: weekly model-list check -------------------------------
+# ---- --schedule / --unschedule: daily model-list check --------------------------------
 # Opt-in. One task per machine (not per project) runs the collector copy in <tagteam home>/bin (no LLM); each project that
 # wants the check is listed in <tagteam home>/projects.json, and the collector writes that project's proposal file from the
 # shared cache. It never edits models.json.
@@ -2497,9 +2498,9 @@ def task_xml(argv, root):
     cmd, args = escape('"' + argv[0] + '"'), escape(subprocess.list2cmdline(argv[1:]))
     return f"""<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>tagteam: weekly model list check</Description></RegistrationInfo>
+  <RegistrationInfo><Description>tagteam: daily model list check</Description></RegistrationInfo>
   <Triggers><CalendarTrigger><StartBoundary>2026-01-05T09:00:00</StartBoundary><Enabled>true</Enabled>
-    <ScheduleByWeek><DaysOfWeek><Monday /></DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>
+    <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
   </CalendarTrigger></Triggers>
   <Principals><Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
   <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
@@ -2610,11 +2611,13 @@ def task_xml_arguments(text):
 
 
 QUERY_ERRORS = (CronReadError, OSError, subprocess.SubprocessError, csv.Error, ValueError)  # a scheduler that cannot be asked
-MIN_WEEKLY_SCHEMA = 2  # the first collector schema with --weekly and --from-cache
+MIN_DAILY_SCHEMA = 3  # the first collector schema with --daily (2 had --weekly and --from-cache)
+DAILY_INTERVAL = {"Hour": 9, "Minute": 0}  # macOS StartCalendarInterval: every day at 09:00
+CRON_DAILY = "0 9 * * * "  # Linux: every day at 09:00
 
 
 class Scheduler:
-    """The machine's one weekly task (name tagteam-models) and the per-project steps around it. `home` is the user's home
+    """The machine's one daily task (name tagteam-models) and the per-project steps around it. `home` is the user's home
     (macOS LaunchAgents), `thome` the tagteam folder (default: tagteam_home()); a test gives both. Only what this installer
     made is ever changed or deleted: the machine task by its fixed name (on Linux also by its command), a per-project task of
     an older install only when its job names this project."""
@@ -2625,7 +2628,7 @@ class Scheduler:
         self.plat = plat or {"win32": "windows", "darwin": "macos"}.get(sys.platform, "linux")
         self.thome = Path(thome) if thome else tagteam_home()
         self.name, self.label, self.older = MACHINE_TASK, MACHINE_LABEL, False  # older: the per-project task of an older install
-        self.argv = [python or sys.executable, str(self.thome / "bin" / BIN_FILES[0]), "--weekly"]
+        self.argv = [python or sys.executable, str(self.thome / "bin" / BIN_FILES[0]), "--daily"]
         self.clis = clis  # CLI executables; None: look them up when the job is registered
         self.probe = probe or probe_cli  # looked up late: a test replaces probe_cli
         self.uid = uid
@@ -2650,7 +2653,7 @@ class Scheduler:
                 return names_project(shlex.split(line.replace("\\%", "%")), self.target)
             except ValueError:
                 return False
-        return re.search(r"bin/models_collect\.py['\"]? --weekly", line) is not None
+        return re.search(r"bin/models_collect\.py['\"]? --(daily|weekly)", line) is not None  # --weekly: an older install
 
     def _cron(self):
         """Read the user crontab once: (all lines, lines without the ones this task owns)."""
@@ -2705,8 +2708,79 @@ class Scheduler:
         old, keep = self._cron()
         return len(keep) != len(old)
 
+    def _verdict(self, tokens, schedule):
+        """is_outdated from what a task runs and when: None unless it runs our collector copy (bin/models_collect.py) with
+        exactly --daily or --weekly as the next argument; True for --weekly or a weekly schedule; False for --daily on the
+        daily schedule; None for any other schedule (a schedule someone changed by hand is left as it is, whatever the flag).
+        The time of day is not judged: a daily task moved to another hour by hand counts as current."""
+        tokens = [str(t) for t in tokens]
+        mode = next((b for a, b in zip(tokens, tokens[1:]) if re.search(r"(^|[/\\])bin[/\\]models_collect\.py$", a)), None)
+        if mode not in ("--daily", "--weekly") or schedule not in ("daily", "weekly"):
+            return None
+        return mode == "--weekly" or schedule == "weekly"
+
+    def cron_lines(self):
+        """The crontab lines of the machine task (an older installer in another project may have added a second one)."""
+        old, keep = self._cron()
+        return [ln for ln in old if ln not in keep]
+
+    def is_outdated(self):
+        """Whether the registered machine task must be registered again: the weekly one of an older install (a weekly
+        schedule or the --weekly command) or, on Linux, more than one line of it. Queries only. False when it is the one
+        daily task; None when its definition cannot be read or is not one this installer writes (then it is left as it is).
+        Raises CronReadError (an unreadable crontab). Call it only when the task is registered."""
+        if self.plat == "macos":
+            try:
+                job = plistlib.loads(self.plist.read_bytes())
+            except Exception:  # noqa: BLE001 - missing, truncated (ExpatError), binary garbage: unknown
+                return None
+            if not isinstance(job, dict):
+                return None
+            args, interval = job.get("ProgramArguments"), job.get("StartCalendarInterval")
+            if not isinstance(args, list) or not isinstance(interval, dict):
+                return None
+            return self._verdict(args, "daily" if interval == DAILY_INTERVAL else "weekly" if "Weekday" in interval else None)
+        if self.plat == "linux":
+            mine = self.cron_lines()
+            if len(mine) > 1:
+                return True
+            verdicts = []
+            for ln in mine:
+                try:  # the job as the shell reads it: crontab's \% is a plain %, quoting is removed
+                    words = shlex.split(ln.replace("\\%", "%"))
+                except ValueError:
+                    return None
+                fields = words[:5]
+                schedule = ("daily" if fields == ["0", "9", "*", "*", "*"]
+                            else "weekly" if len(fields) == 5 and fields[2:4] == ["*", "*"] and fields[4] != "*" else None)
+                verdicts.append(self._verdict(words[5:], schedule))
+            return verdicts[0] if verdicts else False
+        rc, text = self.runner(["schtasks", "/Query", "/TN", self.name, "/XML"])
+        if rc != 0:
+            return None
+        try:
+            root = ET.fromstring(text)
+        except (ET.ParseError, ValueError):
+            return None
+        local = lambda el: el.tag.rsplit("}", 1)[-1]  # the task XML has a namespace
+        found = {local(el): el for el in root.iter()}
+        if "ScheduleByWeek" in found:
+            schedule = "weekly"
+        elif "ScheduleByDay" in found and (found.get("DaysInterval") is not None and (found["DaysInterval"].text or "").strip() == "1"):
+            schedule = "daily"
+        else:
+            schedule = None
+        arguments = found.get("Arguments")
+        if arguments is None or not arguments.text:
+            return None
+        try:
+            words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] == '"' else w for w in shlex.split(arguments.text, posix=False)]
+        except ValueError:
+            return None
+        return self._verdict(["<command>"] + words, schedule)
+
     def log_path(self):
-        return self.thome / "weekly.log"
+        return self.thome / "weekly.log"  # the name of an older install, kept: docs and users look for it
 
     def schedule(self):
         print(f"task {self.name} ({self.plat}): {subprocess.list2cmdline(self.argv)}")
@@ -2748,14 +2822,14 @@ class Scheduler:
             if tmp and os.path.exists(tmp):
                 os.remove(tmp)
         if rc != 0:
-            print(f"note: /XML registration failed ({msg.strip()[:200]}); using /SC WEEKLY, {MARK_FALLBACK}")
-            rc, _ = self.run(["schtasks", "/Create", "/TN", self.name, "/SC", "WEEKLY", "/D", "MON", "/ST", "09:00",
+            print(f"note: /XML registration failed ({msg.strip()[:200]}); using /SC DAILY, {MARK_FALLBACK}")
+            rc, _ = self.run(["schtasks", "/Create", "/TN", self.name, "/SC", "DAILY", "/ST", "09:00",
                               "/TR", subprocess.list2cmdline(self.argv), "/F"])
         return rc
 
     def _add_macos(self):
         job = {"Label": self.label, "ProgramArguments": self.argv,
-               "StartCalendarInterval": {"Weekday": 1, "Hour": 9, "Minute": 0},
+               "StartCalendarInterval": dict(DAILY_INTERVAL),
                "WorkingDirectory": str(self.thome),
                "EnvironmentVariables": {"PATH": self.job_path()}}  # launchd's own PATH is /usr/bin:/bin:/usr/sbin:/sbin
         log = self.log_path()
@@ -2767,17 +2841,30 @@ class Scheduler:
             return self.run(["launchctl", "bootstrap", self._gui(), str(self.plist)])[0]
         log.parent.mkdir(parents=True, exist_ok=True)  # launchd does not create the folder of its log
         old = self.plist.read_bytes() if self.plist.exists() else None
-        replace_file(self.plist, data)  # the new plist is on disk (or this raises) before the running job is touched
-        if old is not None:
-            self.run(["launchctl", "bootout", gui_label])
+        # The loaded job goes first, then the plist is written, then loaded. An interruption at any point leaves either the
+        # old job loaded with its own plist, or nothing loaded: then the task reads as missing (is_registered), --check warns
+        # and the next install or --update registers it. Never a loaded old job beside a new plist that would read as current.
+        loaded = self.is_registered()  # only a job that was loaded is loaded again by a rollback
+        if loaded and self.run(["launchctl", "bootout", gui_label])[0] != 0 and self.is_registered():
+            print(f"error: the loaded job {self.label} could not be stopped; nothing was changed", file=sys.stderr)
+            return 1
+
+        def reload_old():  # the old plist is on disk: load its job again when it was loaded before
+            if loaded and old is not None and self.run(["launchctl", "bootstrap", self._gui(), str(self.plist)])[0] != 0:
+                print(f"WARN the previous job {self.label} could not be loaded again (it is not registered now); "
+                      "run install.py --schedule", file=sys.stderr)
+        try:
+            replace_file(self.plist, data)
+        except OSError:
+            reload_old()  # replace_file is atomic: the old plist is untouched
+            raise
         rc = self.run(["launchctl", "bootstrap", self._gui(), str(self.plist)])[0]
-        if rc != 0:  # leave the machine as it was: the old plist and, when there was one, its job
+        if rc != 0:  # leave the machine as it was: the old plist and, when it was loaded, its job
             if old is None:
                 self.plist.unlink()
             else:
                 replace_file(self.plist, old)
-                if self.run(["launchctl", "bootstrap", self._gui(), str(self.plist)])[0] != 0:
-                    print(f"WARN the previous job {self.label} could not be loaded again; run install.py --schedule", file=sys.stderr)
+                reload_old()
         return rc
 
     def _add_linux(self):
@@ -2785,7 +2872,7 @@ class Scheduler:
         job = "cd %s && PATH=%s %s" % (shlex.quote(str(self.thome)), shlex.quote(self.job_path()), shlex.join(self.argv))
         log = self.log_path()  # without the redirect cron mails the output to a mailbox nobody reads, or drops it
         job += " >> %s 2>&1" % shlex.quote(str(log))
-        line = "0 9 * * 1 %s # %s" % (job.replace("%", "\\%"), self.name)
+        line = CRON_DAILY + "%s # %s" % (job.replace("%", "\\%"), self.name)
         if self.dry:
             print("  crontab  " + line)
         else:
@@ -2853,13 +2940,13 @@ class Scheduler:
         """Policy weekly: collector copy, registry entry, the machine task, then the older per-project task of this project,
         all under registry.lock. The older task goes only after the machine task is there (else the check would stop
         altogether). explicit: --schedule, which registers the machine task again; install and --update register it only when
-        it is missing. A project whose collector has no --weekly and --from-cache (schema below 2) is refused, its older
-        task left running."""
+        it is missing or is the weekly task of an older install. A project whose collector has no --daily (schema below 3) is
+        refused, its older task left running."""
         schema = collector_schema(self.target / COLLECTOR_REL)
-        if schema is None or schema < MIN_WEEKLY_SCHEMA:
-            print(f"error: this project's collector ({'not installed' if schema is None else f'schema {schema}'}) has no --weekly and "
-                  f"--from-cache (schema {MIN_WEEKLY_SCHEMA} or newer); update tagteam in this project first. "
-                  "Its older weekly task, if any, was left as it is.", file=sys.stderr)
+        if schema is None or schema < MIN_DAILY_SCHEMA:
+            print(f"error: this project's collector ({'not installed' if schema is None else f'schema {schema}'}) has no --daily "
+                  f"(schema {MIN_DAILY_SCHEMA} or newer); update tagteam in this project first. "
+                  "Its older task, if any, was left as it is.", file=sys.stderr)
             return 1
         try:
             with registry_lock(self.thome, self.dry):
@@ -2867,7 +2954,16 @@ class Scheduler:
                     return 1
                 if registry_add(self.thome, self.target, self.dry):
                     print(("  [dry-run] would list " if self.dry else "  listed ") + f"{self.target} in {registry_path(self.thome)}")
-                if explicit or not self.is_registered():
+                outdated = False
+                if not explicit:
+                    registered = self.is_registered()
+                    outdated = registered and self.is_outdated()
+                    if outdated:
+                        print(f"  note     the machine task {self.name} runs weekly or twice (an older install); registering it daily")
+                    elif registered and outdated is None:
+                        print(f"  note     the schedule of the machine task {self.name} could not be verified; it was left as it "
+                              f"is (install.py {self.target} --schedule registers it daily)")
+                if explicit or not registered or outdated:
                     if self.schedule() != 0:
                         return 1
                 return self.remove_legacy()
@@ -2929,7 +3025,7 @@ class Scheduler:
                     if self.remove_task():
                         return 1
                 else:
-                    print(f"  {others} other project(s) stay in the weekly check; the machine task {self.name} stays")
+                    print(f"  {others} other project(s) stay in the daily check; the machine task {self.name} stays")
                 if registry_remove(self.thome, self.target, self.dry):
                     print(("  [dry-run] would take " if self.dry else "  took ") + f"{self.target} out of {registry_path(self.thome)}")
                 return 0
@@ -3012,11 +3108,11 @@ def model_check_mode(target):
 
 
 def apply_model_check(target, plat, runner):
-    """After an install or --update: policy weekly puts this project into the machine's weekly check (collector copy, registry,
+    """After an install or --update: policy weekly puts this project into the machine's daily check (collector copy, registry,
     machine task when missing, this project's older per-project task removed); policy off takes it out again when it is in.
     Nothing changes when it already is as the policy says. A failure is a warning: the install has succeeded."""
     if os.environ.get(SKIP_SCHEDULER_ENV):
-        print(f"note: the weekly model-list check was left alone ({SKIP_SCHEDULER_ENV} is set)")
+        print(f"note: the daily model-list check was left alone ({SKIP_SCHEDULER_ENV} is set)")
         return
     mode, message = model_check_mode(target)
     if message:
@@ -3026,13 +3122,13 @@ def apply_model_check(target, plat, runner):
     try:
         sched = Scheduler(target, plat, runner)
         if mode == "weekly" and sched.enable() != 0:
-            print("warning: the weekly model-list check could not be scheduled; install.py --schedule retries it, "
+            print("warning: the daily model-list check could not be scheduled; install.py --schedule retries it, "
                   "and `Model list check: off` in AGENTS.md stops these attempts", file=sys.stderr)
         elif mode == "off" and sched.traces() and sched.unschedule() != 0:
-            print(f"warning: removal of the weekly model-list check failed; it may still be registered ({sched.name}); "
+            print(f"warning: removal of the daily model-list check failed; it may still be registered ({sched.name}); "
                   f"check the scheduler by hand, or run install.py {target} --unschedule", file=sys.stderr)
     except QUERY_ERRORS as exc:
-        print(f"warning: the weekly model-list check was not changed ({type(exc).__name__}: {exc})", file=sys.stderr)
+        print(f"warning: the daily model-list check was not changed ({type(exc).__name__}: {exc})", file=sys.stderr)
 
 
 def cache_ages(home):
@@ -3067,6 +3163,15 @@ def weekly_report(target, plat, runner):
         print("weekly check: machine task " + ("registered" if task else "missing"))
         if mode == "weekly" and not task:
             warns.append(f"the machine task {sched.name} is missing (policy is weekly; install.py {target} --schedule registers it)")
+        outdated = sched.is_outdated() if task else False
+        if outdated is None:
+            print("weekly check: machine task schedule unverified")
+        elif outdated and sched.plat == "linux" and len(sched.cron_lines()) > 1:
+            warns.append(f"the crontab has {len(sched.cron_lines())} lines of the machine task {sched.name} (an older installer "
+                         f"added one); install.py {target} --update keeps one daily line")
+        elif outdated:
+            warns.append(f"the machine task {sched.name} still runs weekly (an older install; install.py {target} --update or "
+                         "--schedule registers it daily)")
     except QUERY_ERRORS as exc:
         print(f"weekly check: machine task unverified ({exc})")
     doc, problem = read_registry(sched.thome)
@@ -3099,9 +3204,9 @@ def main(argv=None, runner=None, plat=None):
     ap.add_argument("--repair-hooks", action="store_true",
                     help="bring the tagteam entries of .codex/hooks.json back to the template (preview; --yes writes)")
     ap.add_argument("--schedule", action="store_true",
-                    help="put this project into the machine's weekly model-list check (installs first if needed)")
+                    help="put this project into the machine's daily model-list check (installs first if needed)")
     ap.add_argument("--unschedule", action="store_true",
-                    help="take this project out of the weekly check and delete its proposal files (the machine task goes with the last one)")
+                    help="take this project out of the daily check and delete its proposal files (the machine task goes with the last one)")
     ap.add_argument("--dry-run", action="store_true", help="with --schedule/--unschedule: print, change nothing")
     ap.add_argument("--source", default=str(Path(__file__).resolve().parent))
     ap.add_argument("--yes", action="store_true", help="with --repair-hooks: write (the installer asks nothing)")

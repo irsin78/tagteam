@@ -1,12 +1,14 @@
 ---
 name: model-update
-description: "Orchestrator procedure for applying a pending model-list proposal (model-update.json from the weekly collector) to models.json, models.local.json and bench.local.json - benchmark refresh, candidate registration, probe, route comparison, commit, mark applied. Use it when the session-start line says a model update proposal is pending or the user asks to refresh the model list. Do not use it in a worker (report 'model update proposal pending' in NOTES instead), when there is no proposal, or to pick a model for a task (that is route.py)."
+description: "Orchestrator procedure for applying a pending model-list proposal (model-update.json from the machine's daily collector job) to models.json, models.local.json and bench.local.json - benchmark refresh, candidate registration, probe, route comparison, commit, mark applied. Use it when the session-start line says a model update proposal is pending or the user asks to refresh the model list. Do not use it in a worker (report 'model update proposal pending' in NOTES instead), when there is no proposal, or to pick a model for a task (that is route.py)."
 ---
 
 # Apply a model update proposal
 
 Terms are defined only in AGENTS.md (section 6). The user's instructions override this skill.
 The collector never edits models.json, never commits and never runs a model; this procedure does.
+The `available` lists in models.local.json are written by the daily machine job for the vendors whose CLI list it refreshed,
+not by this skill; a proposal carries no availability changes.
 Benchmark values live only in `.claude/tagteam/bench.local.json` (machine-local, never committed). models.json holds
 vendors, roles, models with a grade per effort (`grades`), the grading rule (`grading.floors` on the index,
 `grading.caps` on cost per task), per-vendor settings (among them the optional `max_effort`, an effort ceiling: the router drops
@@ -39,10 +41,9 @@ most capable first. `defaults.<vendor>.<grade>` lists only cells of that grade a
    | New model | Register in models.json with `grades` (the proposal's, from `grading.floors`), `label` for google and `aa_slug` if its AA slug is not the id with `.` -> `-`, and `min_plan` (`pro` or `ultra`; default `free`) when the vendor's cheaper plans do not offer it (agy 1.5.20 lists `gemini-4-carbon` on the Google Pro plan, not on the free tier: `"min_plan": "pro"`; a model only the Ultra plan offers gets `"min_plan": "ultra"`), so an account on a lower plan never routes to it; place it by capability. Then rerun `--write-bench`. Machines whose plan or CLI does not offer it drop it through availability. If it would take a route cell on this machine, register it with `candidate: true` first, then clear the flag only through the default route change row (probe included). An older version of a registered model goes to `unregistered` ("superseded"). agy also lists other companies' models (Claude, gpt-oss) under the google vendor: the ones that are registered carry `maker`, `pool` `google-partner`, `cli_id` and `fallback_only` (the `@agy` ids; the collector matches the CLI's `claude-opus-5-5-high` to them by `cli_id`, and benchmarks them through `maker` and `aa_slug`). A new such id is registered the same way only when it is worth a stand-in (a usable Artificial Analysis index at the efforts agy offers); otherwise add it to `unregistered.google` with the reason (gpt-oss-120b: index too low). No benchmark found: do not register; add to `unregistered` with a reason |
    | Newer version of a registered family (`gpt-6.2-sol` after `gpt-6.1-sol`; family = the id without its numeric tokens) | Register the new version and, in the same change, move the older one to `unregistered` with "superseded by a registered newer version <date>" (remove it from `models` and `defaults`). Only the newest version of a family stays registered; a route test enforces it |
    | `grade_changed` | A default route change (row below). When accepted, update `grades` and, if a pick moved, the matching `defaults` list (a cell whose grade changed moves to the list of its new grade) |
-   | Machine availability | Automatic: copy the proposal's `available` into models.local.json (never committed) |
    | `efforts_dropped` | Automatic: remove those efforts from the model's `grades` and from `defaults` |
    | Default route change (clear `candidate`, change a grade, a new model taking a route) | Only with two agreeing sources, a probe, and passing route tests. Probe: `run.py` with the prompt "Reply with exactly: OK", `--read-only --effort low`, actual model must match. Otherwise hold and report |
-   | Deletion (`missing_registered`, or `no_longer_available` for every effort) | Hold and report |
+   | Deletion (`missing_registered`) | Hold and report |
 
 5. **Verify.** Re-run the route table from step 2 and report every cell that changed. Score updates alone can
    change a cell (routes pick by bench.local.json); a changed cell is a default route change and follows that row.

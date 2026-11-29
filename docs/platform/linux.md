@@ -50,9 +50,9 @@ Compare [macOS](macos.md).
   PATH (the CLI folder `~/.local/bin` followed by `/usr/bin:/bin:/usr/sbin:/sbin`), one `--version` check per CLI that it
   would run, and the crontab line as `  crontab  <line>`.
 - After `--schedule`, `crontab -l` shows the existing lines plus
-  `0 9 * * 1 cd ~/.tagteam && PATH=<job path> /usr/bin/python3 ~/.tagteam/bin/models_collect.py --weekly >> ~/.tagteam/weekly.log 2>&1 # tagteam-models`
+  `0 9 * * * cd ~/.tagteam && PATH=<job path> /usr/bin/python3 ~/.tagteam/bin/models_collect.py --daily >> ~/.tagteam/weekly.log 2>&1 # tagteam-models`
   (with the real paths): the `PATH=` is what lets cron find the CLIs. The line runs the collector copy in `~/.tagteam/bin/`
-  (`TAGTEAM_HOME` moves the folder); it refreshes the shared cache and writes each registered project's `model-update.json`.
+  (`TAGTEAM_HOME` moves the folder); it refreshes the shared cache and writes each registered project's `model-update.json` and `available` lists.
   `--unschedule` on the last registered project (or policy `off`) removes only that line and `~/.tagteam/bin/`; a project's own
   older line, `# tagteam-models-<8 hex>`, is removed when that project is updated or unscheduled, and `--check` counts the ones left.
 - Cron mails a job's output, and a server without a mail system would lose it, so the line redirects to
@@ -62,8 +62,8 @@ Compare [macOS](macos.md).
 - Without `crontab` on PATH, `--schedule` prints `error: cannot read the crontab (crontab -l: ... No such file or directory:
   'crontab'); nothing was changed` and exits 1.
 - Unconfirmed: a run of the machine line through real cron (the earlier per-project line was run with cron's minimal
-  environment, `env -i HOME=... SHELL=/bin/sh sh -c`, and worked); cron does not repeat a missed run (a machine that is off on Monday 09:00 skips that week; the session-start
-  line warns after 14 days).
+  environment, `env -i HOME=... SHELL=/bin/sh sh -c`, and worked); cron does not repeat a missed run (a machine that is off at 09:00 skips that day; after 3 days the router treats the lists as
+  unknown, and the session-start line warns after 14 days without a proposal).
 
 ## State folder
 

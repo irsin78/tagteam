@@ -47,7 +47,7 @@ INFER_FREE = ("google",)
 PLAN_LEVELS = {"none": 0, "free": 1, "pro": 2, "ultra": 3}
 PLAN_ALIASES = {"max": "ultra"}
 PRO_GRADE = "A"  # a model that reaches this grade at some effort is Pro-class
-AVAILABLE_MAX_AGE = 14  # days: an `available` list checked longer ago (two missed weekly checks) or with no readable date is unknown
+AVAILABLE_MAX_AGE = 3  # days: the daily job rewrites `available`; a list checked longer ago (a few missed days) or undated is unknown
 HOSTS = ["claude-desktop", "claude", "codex", "agy"]
 
 
