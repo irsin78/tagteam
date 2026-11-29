@@ -421,7 +421,7 @@ reviewed together in one batch, a Tier 1 unit once, a Tier 2 unit twice (review,
 Run it before every new session or launcher run (AGENTS.md section 1).
 
     python3 .claude/tagteam/route.py (--role ROLE | --task NAME) --host claude-desktop|claude|codex|agy
-        [--author-vendor VENDOR] [--grade S|A|B|C | --author-model ID --author-effort EFFORT]
+        [--author-vendor VENDOR] [--grade S|A|B|C|D | --author-model ID --author-effort EFFORT] [--raise-effort]
         [--orchestrator-model ID] [--orchestrator-effort EFFORT] [--json]
 
 Always pass `--host`; a guess from the environment can be wrong (without it, `ANTIGRAVITY_CONVERSATION_ID` in the environment
