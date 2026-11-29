@@ -28,14 +28,15 @@ class ShippedTest(unittest.TestCase):
         self.assertNotIn("max_effort", vendors["claude"])
         self.assertNotIn("max_effort", vendors["google"])
 
-    def test_every_default_entry_has_the_grade_of_its_list(self):
+    def test_every_default_entry_qualifies_for_the_grade_of_its_list(self):
         data = shipped()
         for vendor, by_grade in data["defaults"].items():
             for grade, entries in by_grade.items():
                 for entry in entries:
                     mid, _, effort = entry.rpartition(":")
                     with self.subTest(entry=entry, listed=grade):
-                        self.assertEqual(data["models"][mid]["grades"][effort], grade)
+                        self.assertTrue(route.grading.eligible(data, mid, effort, grade))
+                        self.assertIn(effort, data["grading"]["efforts"])  # never xhigh or max
                         self.assertIn(data["models"][mid]["vendor"], (vendor, "google"))
 
     def test_no_default_entry_is_above_its_vendors_max_effort(self):
@@ -59,18 +60,23 @@ class CeilingTest(RouteBase):
         self.models_edit(lambda d: d["vendors"]["openai"].update(max_effort=value) if value
                          else d["vendors"]["openai"].pop("max_effort", None))
 
-    def test_a_cell_above_the_limit_is_not_a_candidate(self):
-        self.bench({ASTRA: [self.b("index", 58, "high"), self.b("cost_per_task", 3.0, "high"),
-                            self.b("index", 59, "xhigh"), self.b("cost_per_task", 4.0, "xhigh")]})
+    def test_a_raise_stops_at_the_limit(self):
+        self.bench({ASTRA: [self.b("index", 58, "high"), self.b("cost_per_task", 1.0, "high"),
+                            self.b("index", 59, "xhigh"), self.b("cost_per_task", 1.1, "xhigh")]})
         args = ("--author-vendor", "claude", "--grade", "S")
-        self.assertPick(self.route("review", *args), ASTRA, "high")  # xhigh scores higher but is above the limit
+        self.assertPick(self.route("review", *args), ASTRA, "high")  # xhigh is never a grade's pick
+        self.assertEqual(self.route("review", *args, "--raise-effort")[0], 4)  # above the limit high
         self.cap(None)
-        self.assertPick(self.route("review", *args), ASTRA, "xhigh")
+        self.assertPick(self.route("review", *args), ASTRA, "high")  # without a limit still not by itself
+        r = self.assertPick(self.route("review", *args, "--raise-effort"), ASTRA, "xhigh")
+        self.assertIs(r["ask_user"], True)
 
     def test_the_limit_is_the_vendors_own(self):
         self.bench({"claude-fable-5-2": [self.b("index", 70, "max"), self.b("cost_per_task", 5.0, "max"),
                                           self.b("index", 60, "high"), self.b("cost_per_task", 4.0, "high")]})
-        self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "max")  # claude has no max_effort
+        self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "high")
+        # claude has no max_effort: a raise may go above high
+        self.assertPick(self.route("design", "--grade", "S", "--raise-effort"), "claude-fable-5-2", "xhigh")
 
     def test_a_user_effort_above_the_limit_is_honoured(self):
         self.local({"roles": {"design": {"vendor": "openai", "effort": "xhigh", "hosts": ["claude-desktop"]}}})
@@ -88,9 +94,11 @@ class CeilingTest(RouteBase):
         self.assertEqual(r["vendor"], "openai")
         self.assertLessEqual(route.EFFORTS.index(r["effort"]), route.EFFORTS.index("high"))
 
-    def test_no_max_effort_leaves_every_cell(self):
+    def test_no_max_effort_leaves_every_cell_to_a_user_effort(self):
         self.cap(None)
-        self.bench({ASTRA: [self.b("index", 59, "max"), self.b("cost_per_task", 4.0, "max")]})
+        self.bench({ASTRA: [self.b("index", 59, "max"), self.b("cost_per_task", 0.1, "max")]})
+        self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "S"), ASTRA, "medium")
+        self.local({"roles": {"review": {"effort": "max"}}})
         self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "S"), ASTRA, "max")
 
     def test_a_bad_max_effort_is_a_config_error(self):

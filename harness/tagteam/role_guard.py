@@ -338,7 +338,7 @@ def task_notice():
 
 
 PIN_EFFORTS = ("low", "medium", "high", "xhigh", "max")  # route.py EFFORTS
-PIN_GRADES = ("C", "B", "A", "S")  # route.py GRADES
+PIN_GRADES = ("D", "C", "B", "A", "S")  # route.py GRADES (grading.GRADE_ORDER)
 PINNED_ROLES = ("design", "implement", "read")  # route.py PINNED_ROLES: a cross-vendor model or vendor pin without hosts
 PIN_ROLES = ("design", "implement", "review", "read", "translate")  # route.py ROLES (its --role choices)
 PIN_HOSTS = ("claude-desktop", "claude", "codex", "agy")  # route.py HOSTS (its --host choices)

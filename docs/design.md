@@ -58,7 +58,7 @@ tagteam addresses these with a few mechanisms and keeps the rest as plain text a
 |---|---|
 | Installs one rule file, one hook, two skills, worker definitions and the scripts into a project, and updates them without touching project policy or machine-local files | No daemon, server, GUI or message relay between sessions (each host's own follow-up tools are used) |
 | Chooses model and effort per role, substitutes another vendor (or an agy-served stand-in) when a quota is exhausted, keeps review independent of the author's maker | No automatic change to `models.json`; a person or the orchestrator applies a proposal |
-| Runs a worker through another vendor's CLI and verifies the model that answered | No cost accounting; `grading.caps` are relative ceilings used to order candidates, not budgets |
+| Runs a worker through another vendor's CLI and verifies the model that answered | No cost accounting; the benchmark's cost per task only orders the cells of a grade, it is not a budget |
 | Keeps the available-model lists current daily and proposes model and benchmark updates | No sandbox or security boundary against a hostile worker |
 | | No adapter for CLIs of other companies as workers (section 10), no uninstaller, no multi-user coordination beyond `Push mode` in AGENTS.md |
 
@@ -207,28 +207,54 @@ keeps the reasons.
 
 ### 7.1 Grades
 
-`models.json` stores, for each model, a grade for every effort it offers. The rule used to produce them is applied to the
-Artificial Analysis index at that effort:
+A grade is a rung of a ladder: each grade is the cheapest (model, effort) cell that is good enough for it. The rules are the
+`grading` block of `models.json` (manual section 5), our own settings, not vendor figures, applied by
+`harness/tagteam/grading.py` to the Artificial Analysis index and cost per task at that effort:
 
-| Grade | Index at least | Relative cost ceiling per task (USD) |
-|---|---|---|
-| S | 57.85 | 10 |
-| A | 49.05 | 4 |
-| B | 32.5 | 2.5 |
-| C | below B | 0.2 |
+| Grade | Index at least | Further conditions | Picks (benchmark of 2026-11-29): Claude / OpenAI / Google |
+|---|---|---|---|
+| S | 55 | none | fable medium / astra medium / neon high |
+| A | 52 | none | fable low / sol medium / neon medium |
+| B | 40 | claude from Opus up, openai from Sol up | opus medium / sol low / hydrogen medium |
+| C | 26 | not a maker's bottom model; claude and openai not at low | sonnet medium / terra medium / hydrogen low |
+| D | none | only the bottom model (claude, openai), not at low | haiku medium / luna medium / none |
 
-The floors and ceilings are `grading.floors` and `grading.caps`, our own settings, not vendor figures. Each floor sits in the middle of the empty stretch between two neighbouring registered cells (S only above the top group), so a small rescoring by the benchmark does not flip a grade. The A floor sits above Claude Opus at medium effort and the B ceiling admits its cost, so that cell is the Claude implementation pick (grade B). The benchmark values
-themselves live only in the machine-local `bench.local.json` and are not committed. `grades` are the committed result of
-applying the floors, so routing works without benchmark data; the collector reports `grade_changed` when fresh values would
-give another grade.
+The reasons:
+
+- **The cheapest qualifying cell, not the best one.** The earlier rule took the highest index within a cost ceiling, so a
+  B review could land on a top model at low effort and spend the top model's subscription quota. A grade states what is
+  enough; any cell above it that costs more is waste. Ties go to the higher index, then `models.json` order.
+- **xhigh and max are left out** of what a grade picks (`grading.efforts`: low, medium, high). They cost several times
+  medium for a few index points and spend a subscription by reasoning length. They stay reachable by an explicit raise or an
+  effort the user fixes.
+- **B starts at Opus and Sol.** A cheaper model can clear the B index at a high effort, but implementation and reviews of
+  implementation need the stronger model's judgement, not a long reasoning run of a weaker one.
+- **C and D leave out low** for claude and openai, where low reasoning drops too much for reading and checking; **C leaves out
+  the bottom models** (haiku, luna, flash) so bulk reading keeps its conclusions; **D** is only the bottom models, for work
+  that needs no judgement; google has no D.
+
+A cell's own grade (`grades` in `models.json`) is the highest grade it qualifies for, also at xhigh and max (for comparing
+a raise), or none. The benchmark values live only in the machine-local `bench.local.json` and are not committed; `grades` and
+the ladders `defaults.<vendor>.<grade>` (the qualifying cells, the pick first) are the committed result, so routing works
+without benchmark data. The collector reports `grade_changed` when a fresh index gives a cell another grade and
+`pick_changed` when a ladder's pick would move; the `model-update` skill proposes the ladder change and updates `defaults`
+only after the user confirms.
+
+**Raises.** A unit starts at the grade its difficulty calls for (a review: the author's grade) and is never raised ahead of
+time. The router never raises on its own: a vendor without a qualifying cell hands the slot to another vendor at the same
+grade, and when none has one the route fails. Only after a failure (the same cause twice, or a review blocker left after the
+fixes) does the orchestrator raise one step: `--raise-effort` (the same model at its next effort, within `max_effort`), then
+`--grade` (the next grade). Every raise is visible: the notice states it and `reason` tags it `raised:`. A raise to S, or to
+xhigh or max, sets `ask_user`, because it spends quota the user shares; a worker stronger than the orchestrator alone does
+not, since a design may well need more than the orchestrator is.
 
 ### 7.2 Why the choice is ordered this way
 
 - Only a benchmark value at exactly the candidate's effort is used, because values at other efforts would skew a
   comparison.
-- The order of models in `models.json` carries meaning: earlier means stronger within a vendor. The router uses it to
-  keep a native Claude session from outranking its orchestrator and as the last tie-break. When the orchestrator's model or
-  effort is exceeded, the launch moves to `run.py`.
+- The order of models in `models.json` carries meaning: earlier means stronger within a vendor. The rule B uses it ("from
+  Opus up"), the router uses it to keep a native Claude session from outranking its orchestrator, and as the last tie-break.
+  When the orchestrator's model or effort is exceeded, the pick stays and the launch moves to `run.py`.
 - A candidate is usable only if the plan allows the vendor and the model (`min_plan`: a model above the vendor's plan is never
   routed), the model is not hidden, and the vendor CLI lists it. The
   `available` lists are written by the collector; a vendor with no list is assumed to offer everything, which keeps an
@@ -245,9 +271,9 @@ give another grade.
   replaced, and a task preference is judged against the raised grade.
 - A vendor may set `max_effort` (an effort word) in `models.json`, and the router then drops that vendor's cells above it from
   the candidates. The reason is quota: a subscription is spent by effort (how long the model reasons), while
-  the choice by grade and cost reads the benchmark's cost per task, which can be low for a model that reasons a lot. Without the
-  limit the rule "best index within the cost cap" can keep choosing the top efforts of a cheap-per-task model and use up the
-  quota. `openai` carries `"max_effort": "high"`. An effort the user fixed (`roles.<role>.effort`, a task's `effort`) is not
+  the choice by grade and cost reads the benchmark's cost per task, which can be low for a model that reasons a lot. A grade
+  no longer picks above high, so the limit now bounds what an effort raise (`--raise-effort`) can reach. `openai` carries
+  `"max_effort": "high"`. An effort the user fixed (`roles.<role>.effort`, a task's `effort`) is not
   limited: the user asked for it.
 - Design, implementation and reading stay with the host vendor (the first vendor of `hosts.<host>`), because the user chose that
   host. So the author's maker is excluded only from a

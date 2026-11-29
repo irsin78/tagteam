@@ -43,7 +43,7 @@ class AuthorOnlyForReviewTest(HostVendorBase):
         for role in PINNED:
             for author in (("--author-vendor", "claude", "--grade", "B"),
                            ("--author-model", "claude-opus-5-5", "--author-effort", "medium"),
-                           ("--author-vendor", "claude", "--author-model", "claude-opus-5-5", "--author-effort", "low")):
+                           ("--author-vendor", "claude", "--author-model", "claude-opus-5-5", "--author-effort", "high")):
                 with self.subTest(role=role, author=author):
                     plain = self.route(role, "--grade", "B", host="claude")[1]
                     code, r = self.route(role, *author, host="claude")
@@ -54,8 +54,9 @@ class AuthorOnlyForReviewTest(HostVendorBase):
                     self.assertOnHost(r)
 
     def test_grade_from_the_author_model_still_applies(self):
-        code, r = self.route("implement", "--author-model", "claude-opus-5-5", "--author-effort", "high", host="claude")
+        code, r = self.route("implement", "--author-model", "claude-fable-5-2", "--author-effort", "low", host="claude")
         self.assertEqual((code, r["vendor"], r["grade"]), (0, "claude", "A"))
+        self.assertIn("raised:grade:B->A", r["reason"])  # above the role's grade: stated like --grade
 
     def test_review_still_excludes_the_author(self):
         r = self.route("review", "--author-vendor", "claude", "--grade", "B", host="claude")[1]
@@ -235,8 +236,9 @@ class OffHostCauseTest(HostVendorBase):
                 self.assertEqual(self.route("implement", host="codex")[0], 2)  # where it applies, the old error
 
     def test_an_effort_only_task_that_leaves_the_host_vendor(self):
-        # second review, finding 3: the base role picks google medium; the task's effort high sends it to openai
-        self.local({"plans": {"google": "pro"}, "tasks": {"t": {"about": "x", "base": "implement", "effort": "high"}}})
+        # second review, finding 3: the base role picks google medium; the task's effort max (no google model offers it)
+        # sends it to openai
+        self.local({"plans": {"google": "pro"}, "tasks": {"t": {"about": "x", "base": "implement", "effort": "max"}}})
         code, r = self.go("--task", "t", "--json", "--host", "agy")
         self.assertEqual((code, r["vendor"], r["task_applied"]), (0, "openai", True))
         self.assertOffHost(r, "google", "task t")
@@ -245,7 +247,8 @@ class OffHostCauseTest(HostVendorBase):
         # second review, finding 4: the base role can use openai; the task's google slot leads to the claude stand-in
         self.local({"plans": {"openai": "free", "google": "pro"},
                     "tasks": {"t": {"about": "x", "base": "implement", "vendor": "google"}},
-                    "models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon")}})
+                    "models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
+                                                              "gemini-4-carbon")}})
         self.exhausted(claude=EXH)
         self.assertEqual(self.route("implement", host="codex")[1]["vendor"], "openai")
         code, r = self.go("--task", "t", "--json", "--host", "codex")
@@ -263,7 +266,8 @@ class OffHostCauseTest(HostVendorBase):
     def test_a_task_gets_no_credit_for_the_host_vendor_stand_in(self):
         # review finding 4: the task's google slot had nothing; claude's exhaustion branch picked the stand-in
         self.local({"tasks": {"t": {"about": "x", "base": "implement", "vendor": "google"}},
-                    "models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon")}})
+                    "models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
+                                                              "gemini-4-carbon")}})
         self.exhausted(claude=EXH)
         code, r = self.go("--task", "t", "--json", "--host", "claude")
         self.assertEqual((code, r["model"]), (0, "claude-opus-5-5@agy"))
@@ -298,7 +302,8 @@ class OffHostCauseTest(HostVendorBase):
         self.assertOffHost(r, "claude", "no usable claude model")
 
     def test_no_usable_host_vendor_model(self):
-        self.local({"models": {m: {"enabled": False} for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")}})
+        self.local({"models": {m: {"enabled": False} for m in ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5",
+                                                              "claude-haiku-5-5")}})
         r = self.route("implement", host="claude")[1]
         self.assertOffHost(r, "claude", "no usable claude model")
 
@@ -355,12 +360,11 @@ class UnchangedNoticeTest(HostVendorBase):
     """Acceptance 5: a host vendor result has the notice of the router before this change, byte for byte."""
 
     FROZEN = {
-        ("claude", "design"): "design -> claude-fable-5-2 (low, claude, grade A) via run.py, host=claude. "
-                              "Pass --orchestrator-model/--orchestrator-effort so the router can compare.",
+        ("claude", "design"): "design -> claude-fable-5-2 (low, claude, grade A) via subagent designer, host=claude.",
         ("claude", "implement"): "implement -> claude-opus-5-5 (medium, claude, grade B) via subagent implementer, host=claude.",
         ("claude-desktop", "implement"): "implement -> claude-opus-5-5 (medium, claude, grade B) via session, "
                                          "host=claude-desktop. Check orchestrator cap.",
-        ("codex", "read"): "read -> gpt-6.1-terra (low, openai, grade C) via subagent reader, host=codex.",
+        ("codex", "read"): "read -> gpt-6.1-terra (medium, openai, grade C) via subagent reader, host=codex.",
         ("agy", "implement"): "implement -> gemini-4-hydrogen (medium, google, grade B) via run.py, host=agy.",
     }
 

@@ -126,14 +126,15 @@ class RouteTest(RouteBase):
         self.assertIn("Check orchestrator cap", r["notice"])
         self.assertIn("host=claude-desktop", r["notice"])
         self.assertEqual(r["grade"], "A")
-        self.assertEqual(r["launch"], {"kind": "session", "model": "claude-fable-5-2", "effort": "low"})
+        self.assertEqual(r["launch"], {"kind": "session", "model": "claude-fable-5-2", "effort": "low",
+                                       "also": {"kind": "subagent", "host": "claude", "agent": "designer"}})
         self.assertPick(self.route("implement"), "claude-opus-5-5", "medium", "session")
         r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.2-sol", "medium", "run")
         self.assertIn("--read-only", r["launch"]["command"])
         self.assertNotIn("escalate", r["launch"])
         self.assertIn("author_vendor_excluded:claude", r["reason"])
         self.assertIn("differs from author vendor claude", r["notice"])
-        r = self.assertPick(self.route("read"), "claude-haiku-5-5", "high", "session")
+        r = self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium", "session")
         self.assertEqual((r["grade"], r["reason"][-1]), ("C", "bench:none"))
         r = self.assertPick(self.route("translate"), "gemini-4-hydrogen", "medium", "run")
         self.assertNotIn("--read-only", r["launch"]["command"])
@@ -152,19 +153,19 @@ class RouteTest(RouteBase):
         r = self.assertPick(self.route("review", "--author-vendor", "openai", host="codex"),
                             "claude-fable-5-2", "low", "run")
         self.assertEqual((r["vendor"], r["launch"]["escalate"]), ("claude", True))
-        r = self.assertPick(self.route("read", host="codex"), "gpt-6.1-terra", "low", "subagent")
+        r = self.assertPick(self.route("read", host="codex"), "gpt-6.1-terra", "medium", "subagent")
         self.assertEqual(r["launch"]["agent"], "reader")
 
     def test_user_override(self):
         self.local({"roles": {"implement": {"model": "claude-opus-5-5", "effort": "xhigh"}}})
         r = self.assertPick(self.route("implement"), "claude-opus-5-5", "xhigh")
         self.assertEqual(r["reason"], ["user_override", "bench:none"])
-        self.assertEqual(r["grade"], "A")  # grade of the chosen pair, not of the role
+        self.assertEqual(r["grade"], "S")  # grade of the chosen pair, not of the role
         self.local({"roles": {"implement": {"model": "claude-opus-5-5"}}})
-        self.assertPick(self.route("implement"), "claude-opus-5-5", "low")  # lowest effort at the grade
+        self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")  # lowest effort that qualifies for the grade
         self.local({"roles": {"implement": {"model": "claude-opus-5-5"}},
                     "models": {"claude-opus-5-5": {"enabled": False}}})
-        r = self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")
+        r = self.assertPick(self.route("implement"), "claude-fable-5-2", "low")  # B starts at Opus: the next ladder cell
         self.assertEqual(sorted(r["reason"]), ["bench:none", "default", "override_unusable"])
 
     def test_override_same_vendor_as_author(self):
@@ -176,7 +177,7 @@ class RouteTest(RouteBase):
         self.local({"roles": {"review": {"model": "gpt-6.1-terra", "effort": "low"}}})
         r = self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "A"), "gpt-6.1-terra", "low")
         self.assertIn("override_grade_mismatch", r["reason"])
-        self.assertIn("grade C", r["notice"])
+        self.assertIn("grade none", r["notice"])  # Terra low qualifies for no grade (C excludes low)
 
     def test_review_needs_the_author_grade(self):
         base = ("--role", "review", "--author-vendor", "claude", "--host", "claude")
@@ -197,7 +198,7 @@ class RouteTest(RouteBase):
         # the grade comes from the author's model and effort; the author vendor from the model
         code, r = self.go("--role", "review", "--host", "claude", "--json", "--author-model", "claude-sonnet-5-5",
                           "--author-effort", "xhigh")
-        self.assertEqual((code, r["grade"]), (0, "A"))
+        self.assertEqual((code, r["grade"]), (0, "C"))  # Sonnet xhigh qualifies for C (B starts at Opus)
         self.assertEqual(r["vendor"], "openai")
         self.assertEqual(self.go("--role", "review", "--author-model", "claude-sonnet-5-5", "--author-effort", "low",
                                  "--author-vendor", "claude", "--grade", "A", "--host", "claude")[0], 0)  # --grade wins
@@ -225,7 +226,8 @@ class RouteTest(RouteBase):
         return self.route("implement", host="agy")[1]
 
     def agy_read(self, local):
-        """Flash is grade C at every effort, so a flash-only list offers the read role (C), not implement (B)."""
+        """Flash qualifies for no grade (C excludes each maker's bottom model, google has no D): a flash-only list offers
+        google nothing, so read goes to the next vendor; the reasons still show how google's plan was judged."""
         self.local(local)
         return self.route("read", host="agy")[1]
 
@@ -242,8 +244,10 @@ class RouteTest(RouteBase):
     def test_pro_and_max_are_the_same_plan(self):
         for plan in ("pro", "max"):
             r = self.agy_read({"plans": {"google": plan, "openai": plan}, "available": self.FLASH_ONLY})
-            self.assertPick((0, r), "gemini-3.8-flash", "low")  # named: not inferred free, google stays first
+            self.assertPick((0, r), "gpt-6.1-terra", "medium")  # named: not inferred free, google stays first but offers no C
             self.assertNotIn("plan_free_last:google", r["reason"])
+            self.assertNotIn("plan_inferred_free:google", r["reason"])
+            self.assertEqual(r["off_host_cause"], "no usable google model")
 
     def test_google_is_inferred_free_when_its_list_has_no_pro_model(self):
         r = self.agy_implement({"available": self.FLASH_ONLY})
@@ -253,14 +257,16 @@ class RouteTest(RouteBase):
         self.assertEqual(r["off_host_cause"], "google plan free")
 
     def test_google_is_not_inferred_free_with_a_pro_model_or_orchestrator_id(self):
-        for ids in (["gemini-3.8-flash-high", "gemini-4-argon-high"], ["gemini-3.8-flash-high", "gemini-4-hydrogen-low"],
-                    ["gemini-3.8-flash-high", "gemini-pro-orchestrator-neon"], ["gemini-3.8-flash-high", "gemini-pro-orchestrator-argon"],
-                    ["gemini-3.8-flash-high", "gemini-pro-orchestrator"]):
+        for ids, vendor in ((["gemini-3.8-flash-high", "gemini-4-argon-high"], "google"),
+                            (["gemini-3.8-flash-high", "gemini-4-hydrogen-low"], "google"),
+                            (["gemini-3.8-flash-high", "gemini-pro-orchestrator-neon"], "openai"),  # flash serves no grade
+                            (["gemini-3.8-flash-high", "gemini-pro-orchestrator-argon"], "openai"),
+                            (["gemini-3.8-flash-high", "gemini-pro-orchestrator"], "openai")):
             with self.subTest(ids):
                 r = self.agy_read({"available": {"google": {"ids": ids}}})
                 self.assertNotIn("plan_free_last:google", r["reason"])
                 self.assertNotIn("plan_inferred_free:google", r["reason"])
-                self.assertEqual(r["vendor"], "google")
+                self.assertEqual(r["vendor"], vendor)
 
     def test_no_inference_without_a_known_list_and_none_for_claude_or_codex(self):
         for avail in ({"claude": {"ids": ["claude-sonnet-5-5"]}, "openai": {"ids": ["gpt-6.1-terra"]}},):
@@ -291,10 +297,10 @@ class RouteTest(RouteBase):
 
     def test_an_explicit_plan_wins_over_the_inference(self):
         r = self.agy_read({"plans": {"google": "pro"}, "available": self.FLASH_ONLY})
-        self.assertEqual(r["vendor"], "google")
+        self.assertEqual(r["off_host_cause"], "no usable google model")  # google first, but flash serves no grade
         self.assertNotIn("plan_inferred_free:google", r["reason"])
         r = self.agy_read({"plans": {"google": "free"}, "available": self.FLASH_ONLY})  # named free: not "inferred"
-        self.assertEqual(r["vendor"], "google")  # the host vendor keeps its place for read even on a free plan
+        self.assertEqual(r["off_host_cause"], "google plan free")  # the host vendor keeps its place for read even on a free plan
         self.assertNotIn("plan_free_last:google", r["reason"])
         self.assertNotIn("plan_inferred_free:google", r["reason"])
 
@@ -357,11 +363,10 @@ class RouteTest(RouteBase):
                                        "--orchestrator-effort", "high"), "claude-fable-5-2", "low", "run")
         self.assertIn("native_model_cap", r["reason"])
         self.assertEqual(r["launch"]["command"][r["launch"]["command"].index("--vendor") + 1], "claude")
-        # Opus high: Fable (earlier in models.json) is over the cap, so the Opus pair is taken natively
+        # Opus high: Fable (earlier in models.json) is over the cap; the pick stays the grade's cell, launched through run.py
         r = self.assertPick(self.route("design", "--orchestrator-model", "claude-opus-5-5",
-                                       "--orchestrator-effort", "high"), "claude-opus-5-5", "high", "session")
-        self.assertNotIn("native_model_cap", r["reason"])
-        self.assertNotIn("Check orchestrator cap", r["notice"])
+                                       "--orchestrator-effort", "high"), "claude-fable-5-2", "low", "run")
+        self.assertIn("native_model_cap", r["reason"])
         # a later model is not over the cap; Fable keeps its place
         self.assertPick(self.route("design", "--orchestrator-model", "claude-fable-5-2",
                                    "--orchestrator-effort", "xhigh"), "claude-fable-5-2", "low", "session")
@@ -369,15 +374,13 @@ class RouteTest(RouteBase):
         r = self.assertPick(self.route("implement", "--orchestrator-model", "claude-sonnet-5-5",
                                        "--orchestrator-effort", "low"), "claude-opus-5-5", "medium", "run")
         self.assertIn("native_model_cap", r["reason"])
-        # effort above the orchestrator's is over the cap even for the same model (only Sonnet high is B at high effort)
-        self.local({"roles": {"implement": {"effort": "high"}}})
-        r = self.assertPick(self.route("implement", "--orchestrator-model", "claude-sonnet-5-5",
-                                       "--orchestrator-effort", "low"), "claude-sonnet-5-5", "high", "run")
+        # effort above the orchestrator's is over the cap even for the same model
+        r = self.assertPick(self.route("implement", "--orchestrator-model", "claude-opus-5-5",
+                                       "--orchestrator-effort", "low"), "claude-opus-5-5", "medium", "run")
         self.assertIn("native_model_cap", r["reason"])
-        self.local({})
-        # within the cap beats the default order: Opus low fits an Opus low orchestrator
+        # the cap never changes the pick (no cell within the cap is preferred): only the launch
         self.assertPick(self.route("implement", "--orchestrator-model", "claude-opus-5-5",
-                                   "--orchestrator-effort", "low"), "claude-opus-5-5", "low", "session")
+                                   "--orchestrator-effort", "medium"), "claude-opus-5-5", "medium", "session")
 
     def test_available_and_enabled(self):
         self.local({"available": {"openai": {"ids": ["gpt-6.1-terra"]}}})
@@ -413,28 +416,31 @@ class RouteTest(RouteBase):
         self.assertEqual((code, r["status"]), (4, "none"))
 
     def test_effort_override_limits_candidates(self):
+        # a user effort lifts the grading.efforts limit for that effort only; unscored, the closest grade and weaker model win
         self.local({"roles": {"implement": {"effort": "max"}}})
-        self.assertPick(self.route("implement"), "claude-haiku-5-5", "max")  # only B pair at max
+        self.assertPick(self.route("implement"), "claude-opus-5-5", "max")  # Sonnet max is A but B starts at Opus
         self.local({"roles": {"implement": {"effort": "xhigh"}}})
-        self.assertPick(self.route("implement"), "claude-haiku-5-5", "xhigh")  # sonnet xhigh is A
+        self.assertPick(self.route("implement"), "claude-opus-5-5", "xhigh")
         self.local({"roles": {"implement": {"effort": "low"}}})
-        self.assertPick(self.route("implement"), "claude-opus-5-5", "low")  # Opus low is the only B pair at low
+        self.assertPick(self.route("implement"), "claude-fable-5-2", "low")  # Opus low qualifies for no grade
         self.local({"roles": {"design": {"effort": "max"}}})
         self.assertPick(self.route("design"), "claude-sonnet-5-5", "max")  # Sonnet max is the A pair at max
-        self.local({"roles": {"read": {"effort": "max"}}})
-        code, r = self.route("read")  # nothing is C at max
-        self.assertEqual((code, r["status"]), (4, "none"))
+        self.local({"roles": {"read": {"effort": "low"}}})
+        code, r = self.route("read")  # C excludes claude's low, openai's low and the bottom models: google hydrogen low
+        self.assertPick((code, r), "gemini-4-hydrogen", "low")
         self.local({"roles": {"implement": {"effort": "bogus"}}})
         self.assertEqual(self.route("implement")[0], 2)
 
     def test_grade_letters(self):
-        r = self.assertPick(self.route("design", "--grade", "S", host="codex"), "gpt-6.2-astra", "high", "subagent")
+        r = self.assertPick(self.route("design", "--grade", "S", host="codex"), "gpt-6.2-astra", "medium", "subagent")
         self.assertEqual(r["grade"], "S")
-        self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "high")
-        r = self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "C"), "gpt-6.1-terra", "low")
+        self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "medium")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "C"), "gpt-6.1-terra", "medium")
         self.assertEqual(r["grade"], "C")
         self.assertPick(self.route("implement", "--grade", "A"), "claude-fable-5-2", "low")
-        self.assertEqual(self.go("--role", "design", "--grade", "D")[0], 2)
+        r = self.assertPick(self.route("read", "--grade", "D"), "claude-haiku-5-5", "medium")
+        self.assertEqual(r["grade"], "D")
+        self.assertEqual(self.go("--role", "design", "--grade", "Z")[0], 2)
         self.local({"roles": {"read": {"grade": "B"}}})
         self.assertPick(self.route("read"), "claude-opus-5-5", "medium")
         self.local({"roles": {"read": {"grade": "Z"}}})
@@ -490,100 +496,104 @@ class RouteTest(RouteBase):
         self.assertIn("user_override", r["reason"])
         env = {"TAGTEAM_CLI_CLAUDE": "[]", "TAGTEAM_CLI_GOOGLE": "[]"}  # no codex
         # the pinned effort still limits candidates: without it claude's default B pick would be Opus medium
-        r = self.assertPick(self.route("implement", env=env), "claude-sonnet-5-5", "high")
+        r = self.assertPick(self.route("implement", env=env), "claude-opus-5-5", "high")
         self.assertIn("cli_missing:openai", r["reason"])
         self.assertNotIn("user_override", r["reason"])
 
     def test_candidate_skipped_by_default_but_selectable(self):
         self.models_edit(lambda d: d["models"]["claude-sonnet-5-5"].update(candidate=True))
-        self.local({"models": {"claude-opus-5-5": {"enabled": False}}})  # Opus medium would take the B pick before Sonnet
-        self.assertPick(self.route("implement"), "claude-haiku-5-5", "max")
+        self.local({"models": {"claude-opus-5-5": {"enabled": False}}, "roles": {"read": {"grade": "B"}}})
+        self.assertPick(self.route("read"), "claude-fable-5-2", "low")  # a candidate is skipped (C would pick Sonnet medium)
+        self.local({"models": {"claude-opus-5-5": {"enabled": False}}})
+        self.assertPick(self.route("read"), "claude-fable-5-2", "medium")  # C without Sonnet and Opus: Fable medium (S)
         self.local({"models": {"claude-opus-5-5": {"enabled": False}}, "roles": {"implement": {"model": "claude-sonnet-5-5"}}})
-        r = self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")  # its lowest effort at grade B
+        r = self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")  # nothing qualifies for B: its top effort
         self.assertEqual(r["reason"], ["user_override", "bench:none"])
 
-    # the tiers of pick_grade(), with synthetic numbers (the B cost cap is 2.5)
-    def test_tier0_best_index_within_cost_cap(self):
-        self.bench({"claude-sonnet-5-5": [self.b("index", 40, "high"), self.b("cost_per_task", 1.0, "high"),
-                                          self.b("index", 35, "medium"), self.b("cost_per_task", 0.5, "medium")],
-                    "claude-haiku-5-5": [self.b("index", 99, "xhigh"), self.b("cost_per_task", 9.0, "xhigh"),
-                                         self.b("index", 50, "max")]})  # over the cap / no cost: lower tiers
-        r = self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")
+    # the pick of grading.py through pick_grade(), with synthetic numbers on the shipped grading block
+    def test_the_pick_is_the_cheapest_qualifying_cell(self):
+        self.bench({"claude-opus-5-5": [self.b("index", 48, "medium"), self.b("cost_per_task", 2.4, "medium"),
+                                        self.b("index", 52, "high"), self.b("cost_per_task", 3.4, "high")],
+                    "claude-fable-5-2": [self.b("index", 54, "low"), self.b("cost_per_task", 3.1, "low")]})
+        r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
         self.assertIn("bench:local", r["reason"])
+        self.assertPick(self.route("design"), "claude-fable-5-2", "low")  # Opus high qualifies for A too but costs more
 
-    def test_tier0_ties_go_to_lower_cost_then_order(self):
-        self.bench({"claude-sonnet-5-5": [self.b("index", 40, "high"), self.b("cost_per_task", 1.5, "high")],
-                    "claude-haiku-5-5": [self.b("index", 40, "max"), self.b("cost_per_task", 0.5, "max")]})
-        self.assertPick(self.route("implement"), "claude-haiku-5-5", "max")
-        self.bench({"claude-sonnet-5-5": [self.b("index", 40, "high"), self.b("cost_per_task", 0.5, "high")],
-                    "claude-haiku-5-5": [self.b("index", 40, "max"), self.b("cost_per_task", 0.5, "max")]})
-        self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")
+    def test_ties_go_to_the_higher_index_then_models_json_order(self):
+        self.bench({"claude-opus-5-5": [self.b("index", 45, "medium"), self.b("cost_per_task", 2.0, "medium")],
+                    "claude-fable-5-2": [self.b("index", 54, "low"), self.b("cost_per_task", 2.0, "low")]})
+        self.assertPick(self.route("implement"), "claude-fable-5-2", "low")
+        self.bench({"claude-opus-5-5": [self.b("index", 45, "medium"), self.b("cost_per_task", 2.0, "medium")],
+                    "claude-fable-5-2": [self.b("index", 45, "low"), self.b("cost_per_task", 2.0, "low")]})
+        self.assertPick(self.route("implement"), "claude-fable-5-2", "low")  # listed first
 
-    def test_tier0_beats_tier1(self):
-        self.bench({"claude-sonnet-5-5": [self.b("index", 31, "high"), self.b("cost_per_task", 1.0, "high")],
-                    "claude-haiku-5-5": [self.b("index", 45, "max")]})
-        self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")
+    def test_a_cell_without_cost_only_when_no_qualifying_cell_has_one(self):
+        self.bench({"claude-opus-5-5": [self.b("index", 48, "medium"), self.b("cost_per_task", 5.0, "medium")],
+                    "claude-fable-5-2": [self.b("index", 54, "low")]})
+        self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")  # costed beats unknown
+        self.bench({"claude-opus-5-5": [self.b("index", 48, "medium")], "claude-fable-5-2": [self.b("index", 54, "low")]})
+        self.assertPick(self.route("implement"), "claude-fable-5-2", "low")  # no cost anywhere: the higher index
 
-    def test_tier1_index_without_cost_beats_tier2(self):
-        self.bench({"claude-sonnet-5-5": [self.b("index", 38, "high"), self.b("cost_per_task", 5.0, "high")],
-                    "claude-haiku-5-5": [self.b("index", 32, "max")]})
-        self.assertPick(self.route("implement"), "claude-haiku-5-5", "max")
-        self.bench({"claude-sonnet-5-5": [self.b("index", 32, "high")], "claude-haiku-5-5": [self.b("index", 36, "xhigh")]})
-        self.assertPick(self.route("implement"), "claude-haiku-5-5", "xhigh")
+    def test_an_indexed_cell_beats_the_unscored_ladder(self):
+        self.bench({"claude-opus-5-5": [self.b("index", 49, "high")]})  # the ladder's first B cell is Opus medium
+        self.assertPick(self.route("implement"), "claude-opus-5-5", "high")
 
-    def test_tier2_lowest_cost_when_all_over_cap(self):
-        self.bench({"claude-sonnet-5-5": [self.b("index", 40, "high"), self.b("cost_per_task", 5.0, "high"),
-                                          ],
-                    "claude-haiku-5-5": [self.b("index", 33, "xhigh"), self.b("cost_per_task", 3.0, "xhigh"),
-                                         self.b("index", 31, "max"), self.b("cost_per_task", 4.0, "max")]})
-        r = self.assertPick(self.route("implement"), "claude-haiku-5-5", "xhigh")
-        self.assertIn("bench:local", r["reason"])
+    def test_xhigh_and_max_are_never_picked_by_a_grade(self):
+        self.bench({"claude-fable-5-2": [self.b("index", 70, "max"), self.b("cost_per_task", 0.01, "max"),
+                                          self.b("index", 70, "xhigh"), self.b("cost_per_task", 0.01, "xhigh")],
+                    "claude-opus-5-5": [self.b("index", 48, "medium"), self.b("cost_per_task", 2.4, "medium")]})
+        for role, grade in (("implement", None), ("design", "S")):
+            r = self.route(role, *(("--grade", grade) if grade else ()))[1]
+            self.assertNotIn(r["effort"], ("xhigh", "max"), (role, r))
 
-    def test_a_better_cell_of_a_higher_grade_at_about_the_same_cost_is_not_taken(self):
-        # the pick is the role grade's cell, never a stronger one of the same vendor (the upgrade rule is gone)
-        self.assertNotIn("upgrade_cost_ratio", route.load_json(os.path.join(self.cfg, "models.json"), True)["grading"])
-        self.bench({"claude-sonnet-5-5": [self.b("index", 35, "high"), self.b("cost_per_task", 1.0, "high")],
-                    "claude-opus-5-5": [self.b("index", 40, "high"), self.b("cost_per_task", 1.4, "high")]})
-        r = self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")  # opus high is grade A
-        self.assertFalse([x for x in r["reason"] if x.startswith("upgrade")])
-        self.bench({"claude-opus-5-5": [self.b("index", 50, "high"), self.b("cost_per_task", 3.0, "high")],
-                    "claude-fable-5-2": [self.b("index", 62, "high"), self.b("cost_per_task", 4.0, "high")]})
-        r = self.assertPick(self.route("review", "--author-vendor", "openai"), "claude-opus-5-5", "high")  # fable high is S
-        self.assertEqual(r["grade"], "A")
-        self.assertFalse([x for x in r["reason"] if x.startswith("upgrade")])
+    def test_a_floor_or_rule_keeps_a_cheap_cell_out(self):
+        # Sonnet high clears the B floor but B starts at Opus; it is the cheapest C cell
+        self.bench({"claude-sonnet-5-5": [self.b("index", 45, "high"), self.b("cost_per_task", 0.5, "high")]})
+        self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
+        self.assertPick(self.route("read"), "claude-sonnet-5-5", "high")
+        # C excludes claude's low and the bottom model; D is the bottom model without low
+        self.bench({"claude-sonnet-5-5": [self.b("index", 30, "low"), self.b("cost_per_task", 0.01, "low")],
+                    "claude-haiku-5-5": [self.b("index", 30, "high"), self.b("cost_per_task", 0.02, "high"),
+                                         self.b("index", 20, "low"), self.b("cost_per_task", 0.001, "low"),
+                                         self.b("index", 24, "medium"), self.b("cost_per_task", 0.09, "medium")]})
+        self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium")
+        self.assertPick(self.route("read", "--grade", "D"), "claude-haiku-5-5", "high")  # cheaper than medium here
+        # a cell below the C floor is not C
+        self.bench({"claude-sonnet-5-5": [self.b("index", 25, "medium"), self.b("cost_per_task", 0.01, "medium")]})
+        self.assertPick(self.route("read"), "claude-sonnet-5-5", "high")
 
-    def test_a_cell_with_only_a_cost_or_only_an_index_beats_the_unscored_default(self):
-        for known in (self.b("cost_per_task", 1.0, "high"), self.b("index", 35, "high")):
-            self.bench({"claude-sonnet-5-5": [known]})  # sonnet high is grade B; the default B pick is opus medium
-            self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")
+    def test_a_better_cell_at_about_the_same_cost_is_not_taken(self):
+        # the pick is the cheapest qualifying cell; the old caps and upgrade rule are gone
+        grading = route.load_json(os.path.join(self.cfg, "models.json"), True)["grading"]
+        self.assertFalse({"caps", "upgrade_cost_ratio"} & set(grading))
+        self.bench({"claude-opus-5-5": [self.b("index", 48, "medium"), self.b("cost_per_task", 2.4, "medium"),
+                                        self.b("index", 51, "high"), self.b("cost_per_task", 2.5, "high")]})
+        r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
+        self.assertFalse([x for x in r["reason"] if x.startswith(("upgrade", "raised"))])
 
     def test_tier3_uses_defaults_then_order(self):
-        # scores exist only for pairs of other grades or other efforts: the B pairs are unscored
+        # scores exist only for other efforts: the cells are unscored, the committed ladder decides
         self.bench({"claude-sonnet-5-5": [self.b("index", 70, "max"), self.b("cost_per_task", 1.0, "low")]})
         r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
         self.assertIn("bench:none", r["reason"])
-        # defaults gone: first model in models.json order at its lowest effort of the grade
+        # defaults gone: the committed grade closest to the requested one, the weaker model, the lower effort
         self.models_edit(lambda d: d.pop("defaults"))
-        self.assertPick(self.route("implement"), "claude-opus-5-5", "low")  # first model with a B pair
-        self.assertPick(self.route("read"), "claude-sonnet-5-5", "low")
+        self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
+        self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium")
+        self.assertPick(self.route("design"), "claude-fable-5-2", "low")
         # defaults list unusable (model disabled): the next entry, then the order rule
-        self.models_edit(lambda d: d.update(defaults={"claude": {"B": ["claude-sonnet-5-5:high", "claude-haiku-5-5:max"]}}))
-        self.local({"models": {"claude-sonnet-5-5": {"enabled": False}}})
-        self.assertPick(self.route("implement"), "claude-haiku-5-5", "max")
-        self.local({"models": {m: {"enabled": False} for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")}})
-        self.assertPick(self.route("implement"), "gpt-6.2-astra", "low")  # openai models.json order
+        self.models_edit(lambda d: d.update(defaults={"claude": {"B": ["claude-opus-5-5:high", "claude-fable-5-2:high"]}}))
+        self.local({"models": {"claude-opus-5-5": {"enabled": False}}})
+        self.assertPick(self.route("implement"), "claude-fable-5-2", "high")
+        self.local({"models": {m: {"enabled": False} for m in ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5",
+                                                              "claude-haiku-5-5")}})
+        self.assertPick(self.route("implement"), "gpt-6.2-sol", "low")  # openai: B cells at B first, the weaker model
 
     def test_bench_uses_only_the_actual_effort(self):
         # sonnet at low is C: a score there must not make it a B candidate
         self.bench({"claude-sonnet-5-5": [self.b("index", 99, "low"), self.b("cost_per_task", 0.01, "low")]})
         r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
         self.assertIn("bench:none", r["reason"])
-
-    def test_cost_cap_follows_grade(self):
-        # read is grade C, cap 0.2
-        self.bench({"claude-haiku-5-5": [self.b("index", 20, "high"), self.b("cost_per_task", 0.5, "high"),
-                                         self.b("index", 10, "medium"), self.b("cost_per_task", 0.1, "medium")]})
-        self.assertPick(self.route("read"), "claude-haiku-5-5", "medium")
 
     def test_broken_bench_file_is_empty(self):
         for text in ("{not json", "[1]", '{"models": 3}', '{"models": {"claude-haiku-5-5": 5}}'):
@@ -608,15 +618,16 @@ class RouteTest(RouteBase):
     def test_registry(self):
         with open(os.path.join(TAGTEAM, "models.json"), encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(set(data["grading"]["floors"]), {"S", "A", "B"})
-        self.assertEqual(set(data["grading"]["caps"]), set(route.GRADES))
+        self.assertEqual(data["grading"]["floors"], {"S": 55, "A": 52, "B": 40, "C": 26})
+        self.assertEqual(data["grading"]["efforts"], ["low", "medium", "high"])
+        self.assertEqual(set(data["grading"]), {"efforts", "floors", "bottom", "rules"})
         for mid, m in data["models"].items():
             self.assertIn(m["vendor"], data["vendors"], mid)
             self.assertNotIn("grade", m, mid)
             self.assertNotIn("efforts", m, mid)
             self.assertNotIn("effort_by_role", m, mid)
             self.assertTrue(m["grades"] and all(e in route.EFFORTS for e in m["grades"]), mid)
-            self.assertTrue(all(g in route.GRADES for g in m["grades"].values()), mid)
+            self.assertTrue(all(g is None or g in route.GRADES for g in m["grades"].values()), mid)
             self.assertNotIn("candidate", m, mid)
             self.assertEqual(list(m["grades"]), route.model_efforts(m), mid)  # EFFORTS order
             if m["vendor"] == "google":
@@ -643,13 +654,13 @@ class RouteTest(RouteBase):
         for role in route.ROLES:
             self.assertIn(data["roles"][role]["grade"], route.GRADES)
             self.assertLessEqual(set(data["roles"][role]), {"grade", "read_only", "vendors", "agent"})
-        # defaults point at registered pairs of exactly that grade
+        # defaults point at registered pairs that qualify for that grade (by the committed grades)
         for vendor, by_grade in data["defaults"].items():
             for grade, entries in by_grade.items():
                 for entry in entries:
                     mid, _, effort = entry.rpartition(":")
                     self.assertEqual(data["models"][mid]["vendor"], vendor, entry)
-                    self.assertEqual(data["models"][mid]["grades"][effort], grade, entry)
+                    self.assertTrue(route.grading.eligible(data, mid, effort, grade), entry)
         for oid, o in data["orchestrators"].items():
             self.assertIn(o["vendor"], data["vendors"], oid)
             self.assertNotIn(oid, data["models"], oid)  # a separate block: no code that walks "models" sees it
@@ -683,10 +694,12 @@ class LaunchTest(RouteBase):
     def test_claude_desktop_session_adds_a_matching_subagent(self):
         r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium", "session")
         self.assertEqual(r["launch"]["also"], {"kind": "subagent", "host": "claude", "agent": "implementer"})
-        r = self.assertPick(self.route("read"), "claude-haiku-5-5", "high", "session")
+        r = self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium", "session")
         self.assertEqual(r["launch"]["also"]["agent"], "reader")
-        r = self.assertPick(self.route("design"), "claude-fable-5-2", "low", "session")  # designer pins opus: no match
-        self.assertNotIn("also", r["launch"])
+        r = self.assertPick(self.route("design"), "claude-fable-5-2", "low", "session")
+        self.assertEqual(r["launch"]["also"]["agent"], "designer")
+        self.edit_file(".claude/agents/designer.md", "effort: low", "effort: high")  # another pin: no match
+        self.assertNotIn("also", self.route("design")[1]["launch"])
         self.edit_file(".claude/agents/implementer.md", "effort: medium", "effort: low")
         self.assertNotIn("also", self.route("implement")[1]["launch"])
         os.remove(os.path.join(self.root, ".claude/agents/reader.md"))
@@ -702,7 +715,9 @@ class LaunchTest(RouteBase):
         r = self.assertPick(self.route("implement", host="claude"), "claude-opus-5-5", "medium", "subagent")
         self.assertEqual(r["launch"], {"kind": "subagent", "host": "claude", "agent": "implementer"})
         self.assertEqual(self.route("read", host="claude")[1]["launch"]["agent"], "reader")
+        self.assertEqual(self.route("design", host="claude")[1]["launch"]["agent"], "designer")
         # the definition cannot set effort: a pick that differs from the pin goes through run.py
+        self.edit_file(".claude/agents/designer.md", "effort: low", "effort: high")
         self.assertPick(self.route("design", host="claude"), "claude-fable-5-2", "low", "run")
         self.edit_file(".claude/agents/implementer.md", "effort: medium", "effort: low")
         self.assertPick(self.route("implement", host="claude"), "claude-opus-5-5", "medium", "run")
@@ -904,17 +919,16 @@ class AgyHostTest(RouteBase):
         self.assertEqual((code, r["status"]), (3, "incomplete"))
 
     def test_other_roles_do_not_get_a_floor(self):
-        r = self.assertPick(self.go("--role", "read", "--json", "--host", "agy"), "gemini-3.8-flash", "low", "run")
+        r = self.assertPick(self.go("--role", "read", "--json", "--host", "agy"), "gemini-4-hydrogen", "low", "run")
         self.assertEqual(r["grade"], "C")
         self.assertNotIn("agy_review_floor_A", r["reason"])
 
     def test_orchestrator_is_compared_as_argon_high(self):
         code, r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.ORCH)
-        # the pick (Neon medium) is listed before Argon in google's models: stronger than the assumed pair
-        self.assertEqual((code, r["model"], r["effort"], r["ask_user"]), (0, "gemini-4-neon", "medium", True))
-        self.assertIn("listed before", r["ask_reason"])
+        # a design stronger than the orchestrator asks nothing: only a raise to S or xhigh/max does
+        self.assertEqual((code, r["model"], r["effort"], r["ask_user"]), (0, "gemini-4-neon", "medium", False))
         self.assertIn("compared as gemini-4-argon high", r["notice"])
-        self.assertIn("Ask the user", r["notice"])
+        self.assertNotIn("Ask the user", r["notice"])
         self.assertNotIn("Pass --orchestrator-model", r["notice"])
         self.assertEqual(r["launch"]["kind"], "run")
         self.assertNotIn("escalate", r["launch"])
@@ -961,28 +975,23 @@ class AgyHostTest(RouteBase):
     def test_claude_effort_is_used_on_claude_hosts_only(self):
         env = dict(CLIS, CLAUDE_EFFORT="high")
         cap = ("--orchestrator-model", "claude-opus-5-5")
-        # no --orchestrator-effort: the variable stands in on a Claude host (Fable is listed before Opus: ask)
-        r = self.go("--role", "design", "--json", "--host", "claude", *cap, env=env)[1]
-        self.assertIs(r["ask_user"], True)
-        low = ("--role", "implement", "--json", "--orchestrator-model", "claude-sonnet-5-5")  # claude-desktop
+        # no --orchestrator-effort: the variable stands in on a Claude host (the native cap of a desktop session)
+        low = ("--role", "implement", "--json", "--orchestrator-model", "claude-opus-5-5")  # claude-desktop
         r = self.go(*low, env=dict(CLIS, CLAUDE_EFFORT="low"))[1]
-        self.assertEqual(r["launch"]["kind"], "run")  # Sonnet high is above the cap low
+        self.assertEqual(r["launch"]["kind"], "run")  # Opus medium is above the cap low
         self.assertIn("native_model_cap", r["reason"])
         self.assertEqual(self.go(*low)[1]["launch"]["kind"], "session")  # without the variable: no cap known
-        # ... and is ignored elsewhere: an agy or Codex started from Claude inherits it
+        self.assertIn("Check orchestrator cap", self.go(*low)[1]["notice"])
+        # ... and is ignored elsewhere: an agy or Codex started from Claude inherits it; ask_user never depends on it
         for host in ("agy", "codex"):
             with self.subTest(host):
                 r = self.go("--role", "design", "--json", "--host", host, *cap, env=env)[1]
-                self.assertIsNone(r["ask_user"])  # no ground to compare: null with the reason, never a silent False
-                self.assertEqual(r["ask_reason"], "orchestrator model or effort unknown")
-                self.assertIn("Pass --orchestrator-model/--orchestrator-effort", r["notice"])
-        # an explicit effort always counts
-        r = self.go("--role", "design", "--json", "--host", "agy", *cap, "--orchestrator-effort", "high", env=env)[1]
-        self.assertIsNotNone(r["ask_user"])
+                self.assertIs(r["ask_user"], False)
+                self.assertNotIn("Pass --orchestrator-model/--orchestrator-effort", r["notice"])
 
-    def test_agy_host_without_any_orchestrator_asks_for_it(self):
+    def test_agy_host_without_any_orchestrator_does_not_ask(self):
         r = self.go("--role", "design", "--json", "--host", "agy")[1]
-        self.assertIsNone(r["ask_user"])
+        self.assertIs(r["ask_user"], False)
 
     def test_neon_is_an_orchestrator_like_the_other_built_in_one(self):
         # agy lists more than one built-in Orchestrator model; an interactive session offers Neon. Same handling as Argon.
@@ -1008,7 +1017,7 @@ class AgyHostTest(RouteBase):
                 code, out = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", model)
                 self.assertEqual(code, 0)
                 self.assertIn("compared as " + compared, out["notice"])
-                self.assertIsNotNone(out["ask_user"])
+                self.assertIs(out["ask_user"], False)
                 code, out = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", model,
                                     "--orchestrator-effort", "high")
                 self.assertEqual((code, out), (2, ""))  # takes no effort, like the other built-in ones
@@ -1032,52 +1041,104 @@ class AgyHostTest(RouteBase):
 
 
 class AskUserTest(RouteBase):
-    def ask(self, *extra, role="design"):
-        r = self.route(role, *extra)[1]
-        return r["ask_user"], r["ask_reason"], r
+    """ask_user is true only when a raise reaches S or xhigh/max; a design stronger than the orchestrator asks nothing."""
 
-    def test_unknown_orchestrator_is_null(self):
-        ask, reason, r = self.ask()
-        self.assertIsNone(ask)
-        self.assertIn("--orchestrator-model/--orchestrator-effort", r["notice"])
-        self.assertIsNone(self.ask("--orchestrator-model", "claude-opus-5-5")[0])  # effort missing
-        self.assertIsNone(self.ask("--orchestrator-model", "mystery", "--orchestrator-effort", "high")[0])
-
-    def test_stronger_model_or_grade_asks(self):
-        # the pick (Fable) is listed before the orchestrator's Sonnet
-        ask, reason, r = self.ask("--orchestrator-model", "claude-sonnet-5-5", "--orchestrator-effort", "high")
-        self.assertTrue(ask)
-        self.assertIn("Ask the user", r["notice"])
-        # another vendor, higher grade (Fable low is A, Terra low is C)
-        self.assertTrue(self.ask("--orchestrator-model", "gpt-6.1-terra", "--orchestrator-effort", "low")[0])
-
-    def test_not_stronger_does_not_ask(self):
-        ask, reason, r = self.ask("--orchestrator-model", "claude-opus-5-5", "--orchestrator-effort", "high")
-        self.assertEqual((r["model"], ask), ("claude-opus-5-5", False))  # the orchestrator's own pair
-        self.assertNotIn("Ask the user", r["notice"])
-        self.assertFalse(self.ask("--orchestrator-model", "claude-fable-5-2", "--orchestrator-effort", "xhigh")[0])  # S above A
-
-    def test_cost_decides_at_equal_grade(self):
-        cap = ("--orchestrator-model", "gpt-6.2-sol", "--orchestrator-effort", "medium")  # A, like Fable low
-        self.assertFalse(self.ask(*cap)[0])
-        self.bench({"claude-fable-5-2": [self.b("cost_per_task", 3.0, "low")],
-                    "gpt-6.2-sol": [self.b("cost_per_task", 2.0, "medium")]})
-        self.assertTrue(self.ask(*cap)[0])
-        self.bench({"claude-fable-5-2": [self.b("cost_per_task", 1.0, "low")],
-                    "gpt-6.2-sol": [self.b("cost_per_task", 2.0, "medium")]})
-        self.assertFalse(self.ask(*cap)[0])
-        self.bench({"claude-fable-5-2": [self.b("cost_per_task", 3.0, "low")]})  # only one side known
-        self.assertFalse(self.ask(*cap)[0])
-
-    def test_other_roles_never_ask_and_every_host_answers(self):
-        for role in ("implement", "read", "translate"):
-            ask, reason, _ = self.ask("--orchestrator-model", "claude-haiku-5-5", "--orchestrator-effort", "low", role=role)
-            self.assertIs(ask, False, role)
+    def test_no_raise_never_asks(self):
+        for extra in ((), ("--orchestrator-model", "claude-haiku-5-5", "--orchestrator-effort", "low"),
+                      ("--orchestrator-model", "mystery", "--orchestrator-effort", "high")):
+            for role in ("design", "implement", "read", "translate"):
+                r = self.route(role, *extra)[1]
+                self.assertIs(r["ask_user"], False, (role, extra))
+                self.assertNotIn("Ask the user", r["notice"])
+                self.assertNotIn("Pass --orchestrator-model", r["notice"])
+                self.assertFalse([x for x in r["reason"] if x.startswith("raised:")], r["reason"])
         for host in route.HOSTS:
-            r = self.route("design", "--orchestrator-model", "claude-haiku-5-5", "--orchestrator-effort", "low", host=host)[1]
-            self.assertIn(r["ask_user"], (True, False), host)
-        self.assertIs(self.route("design", "--orchestrator-model", "claude-sonnet-5-5", "--orchestrator-effort", "high",
-                                 host="codex")[1]["ask_user"], True)
+            self.assertIs(self.route("design", host=host)[1]["ask_user"], False, host)
+
+    def test_a_review_at_the_authors_grade_s_asks_nothing(self):
+        r = self.route("review", "--author-model", "claude-fable-5-2", "--author-effort", "medium")[1]
+        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.2-astra", "medium", False))
+        self.assertFalse([x for x in r["reason"] if x.startswith("raised:")])
+
+    def test_a_grade_raise_is_stated_and_asks_only_at_s(self):
+        r = self.route("implement", "--grade", "A")[1]
+        self.assertEqual((r["model"], r["effort"], r["grade"], r["ask_user"]), ("claude-fable-5-2", "low", "A", False))
+        self.assertIn("raised:grade:B->A", r["reason"])
+        self.assertIn("Grade raised from B to A (requested).", r["notice"])
+        r = self.route("design", "--grade", "S")[1]
+        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "medium", True))
+        self.assertIn("raised:grade:A->S", r["reason"])
+        self.assertIn("Ask the user before launching", r["notice"])
+        self.assertIn("grade raised from A to S", r["ask_reason"])
+        # a lower grade or the role's own grade is no raise
+        for argv in (("implement", "--grade", "B"), ("design", "--grade", "C")):
+            r = self.route(*argv)[1]
+            self.assertIs(r["ask_user"], False, argv)
+            self.assertFalse([x for x in r["reason"] if x.startswith("raised:")], argv)
+
+    def test_a_review_raise_is_counted_from_the_authors_cell_grade(self):
+        author = ("--author-model", "claude-opus-5-5", "--author-effort", "medium")  # B
+        r = self.route("review", *author)[1]
+        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("B", "gpt-6.2-sol", "low", False))
+        r = self.route("review", *author, "--grade", "A")[1]
+        self.assertEqual((r["grade"], r["model"], r["ask_user"]), ("A", "gpt-6.2-sol", False))
+        self.assertIn("raised:grade:B->A", r["reason"])
+        r = self.route("review", *author, "--grade", "S")[1]
+        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.2-astra", "medium", True))
+        # --grade alone is the author's grade as given: no raise
+        r = self.route("review", "--author-vendor", "claude", "--grade", "S")[1]
+        self.assertEqual((r["grade"], r["ask_user"]), ("S", False))
+        # the author's grade is computed from the bench when there is one
+        self.bench({"claude-opus-5-5": [self.b("index", 53, "medium"), self.b("cost_per_task", 2.0, "medium")]})
+        self.assertEqual(self.route("review", *author)[1]["grade"], "A")
+        # an author cell below every grade is reviewed at D
+        r = self.route("review", "--author-model", "claude-haiku-5-5", "--author-effort", "low")[1]
+        self.assertEqual((r["grade"], r["model"], r["effort"]), ("D", "gpt-6-luna", "medium"))
+
+    def test_raise_effort_takes_the_next_effort_of_the_picked_model(self):
+        r = self.route("implement", "--raise-effort")[1]
+        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-opus-5-5", "high", False))
+        self.assertIn("raised:effort:medium->high", r["reason"])
+        self.assertIn("effort raised from medium to high (requested)", r["notice"])
+        self.assertEqual(r["grade"], "B")  # the served grade; cell_grade is the raised pair's own
+        self.assertEqual(r["cell_grade"], "B")
+        # to xhigh: asks first
+        r = self.route("design", "--grade", "S", "--raise-effort")[1]
+        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "high", True))  # S asks
+        r = self.route("design", "--raise-effort")[1]
+        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "medium", False))
+        self.local({"roles": {"implement": {"effort": "high"}}})
+        r = self.route("implement", "--raise-effort")[1]
+        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-opus-5-5", "xhigh", True))
+        self.assertIn("effort raised to xhigh", r["ask_reason"])
+
+    def test_raise_effort_stops_at_max_effort(self):
+        # openai's max_effort is high: Sol medium (A) can go to high, Sol high no further
+        r = self.route("design", "--raise-effort", host="codex")[1]
+        self.assertEqual((r["model"], r["effort"]), ("gpt-6.2-sol", "high"))
+        self.local({"roles": {"design": {"effort": "high"}}})
+        code, r = self.route("design", "--raise-effort", host="codex")
+        self.assertEqual((code, r["status"]), (4, "none"))
+        self.assertIn("cannot raise the effort of gpt-6.2-sol above high", r["notice"])
+        self.assertIn("raise_effort_impossible", r["reason"])
+
+    def test_no_upward_fallback(self):
+        # D has no google cell: on agy the read goes to another vendor at D, never to a google C cell
+        r = self.route("read", "--grade", "D", host="agy")[1]
+        self.assertEqual((r["vendor"], r["grade"]), ("openai", "D"))
+        self.assertEqual((r["model"], r["effort"]), ("gpt-6-luna", "medium"))
+        # no vendor has a D cell: a clear failure, not a C pick
+        self.local({"models": {"claude-haiku-5-5": {"enabled": False}, "gpt-6-luna": {"enabled": False}}})
+        code, r = self.route("read", "--grade", "D")
+        self.assertEqual((code, r["status"]), (4, "none"))
+        self.assertIn("no usable model found at grade D", r["notice"])
+        code, r = self.route("review", "--author-vendor", "google", "--grade", "D")
+        self.assertEqual((code, r["status"]), (3, "incomplete"))
+        self.assertIn("at grade D", r["notice"])
+        # a vendor without its grade's cell goes to another vendor at the same grade
+        self.local({"models": {m: {"enabled": False} for m in ("claude-fable-5-2", "claude-opus-5-5")}})
+        r = self.route("implement")[1]
+        self.assertEqual((r["vendor"], r["grade"], r["model"], r["effort"]), ("openai", "B", "gpt-6.2-sol", "low"))
 
 
 class DefinitionTest(unittest.TestCase):
@@ -1147,6 +1208,11 @@ class DefinitionTest(unittest.TestCase):
                     self.assertIn(model, models["models"], (family, name))  # a model id, not an alias
                     self.assertIn(effort, models["models"][model]["grades"], (family, name))
             self.assertEqual(route.read_definition(root, "codex", "designer"), ("gpt-6.2-sol", "medium"))
+            # each definition pins its host vendor's ladder head for the role's grade, so the default pick launches it
+            for family, vendor in (("claude", "claude"), ("codex", "openai")):
+                for name, role in (("designer", "design"), ("implementer", "implement"), ("reader", "read")):
+                    head = models["defaults"][vendor][models["roles"][role]["grade"]][0]
+                    self.assertEqual("%s:%s" % route.read_definition(root, family, name), head, (family, name))
 
 
 class TaskTest(RouteBase):
@@ -1165,7 +1231,7 @@ class TaskTest(RouteBase):
 
     def test_model_preference(self):
         self.tasks(vision={"model": "gpt-6.1-terra"})
-        r = self.assertPick(self.task("vision"), "gpt-6.1-terra", "medium", "run")  # the grade table picks the effort
+        r = self.assertPick(self.task("vision"), "gpt-6.1-terra", "high", "run")  # B starts at Sol: Terra's top allowed effort
         self.assertEqual((r["task"], r["task_applied"], r["role"]), ("vision", True, "implement"))
         self.assertIn("user_override", r["reason"])
         self.assertEqual(self.go("--task", "vision", "--role", "implement", "--json")[1]["model"], "gpt-6.1-terra")
@@ -1178,7 +1244,7 @@ class TaskTest(RouteBase):
 
     def test_effort_vendor_and_grade_preferences(self):
         self.tasks(deep={"effort": "max"})
-        r = self.assertPick(self.task("deep"), "claude-haiku-5-5", "max")
+        r = self.assertPick(self.task("deep"), "claude-opus-5-5", "max")
         self.assertTrue(r["task_applied"])
         self.tasks(html={"vendor": "google"})
         r = self.assertPick(self.task("html"), "gemini-4-hydrogen", "medium", "run")  # base grade B inside the vendor
@@ -1187,19 +1253,20 @@ class TaskTest(RouteBase):
         r = self.assertPick(self.task("sharp"), "claude-fable-5-2", "low")
         self.assertEqual((r["grade"], r["task_applied"]), ("A", True))
         self.tasks(sharp={"vendor": "openai", "grade": "S"})
-        self.assertPick(self.task("sharp"), "gpt-6.2-astra", "high")
+        self.assertPick(self.task("sharp"), "gpt-6.2-astra", "medium")
 
     def test_grade_only_task_ignores_the_role_effort_pin(self):
         self.local({"roles": {"implement": {"effort": "max"}},
                     "tasks": {"sharp": {"about": "x", "base": "implement", "grade": "A"}}})
         r = self.assertPick(self.task("sharp"), "claude-fable-5-2", "low")  # the pin is dropped with the grade change; the table decides
         self.assertTrue(r["task_applied"])
-        self.assertPick(self.route("implement"), "claude-haiku-5-5", "max")  # without the task the pin stays
+        self.assertPick(self.route("implement"), "claude-opus-5-5", "max")  # without the task the pin stays
         # a pinned model and effort: the grade picks the effort of that model
         self.local({"roles": {"implement": {"model": "claude-opus-5-5", "effort": "xhigh"}},
                     "tasks": {"sharp": {"about": "x", "base": "implement", "grade": "A"}}})
-        r = self.assertPick(self.task("sharp"), "claude-opus-5-5", "high")
-        self.assertEqual((r["grade"], r["task_applied"]), ("A", True))
+        # no Opus effort within grading.efforts qualifies for A: the task is not honoured, the role pin routes
+        r = self.assertPick(self.task("sharp"), "claude-opus-5-5", "xhigh")
+        self.assertEqual((r["grade"], r["task_applied"]), ("S", False))
         # an explicit task effort still wins over the role pin
         self.local({"roles": {"implement": {"effort": "max"}},
                     "tasks": {"sharp": {"about": "x", "base": "implement", "grade": "A", "effort": "xhigh"}}})
@@ -1250,7 +1317,8 @@ class TaskTest(RouteBase):
         self.fallback("unavailable:gpt-6.1-terra", model="gpt-6.1-terra")
 
     def test_fallback_vendor_without_a_usable_base_grade_model(self):
-        self.local({"models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.8-flash")}})
+        self.local({"models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
+                                                              "gemini-4-carbon", "gemini-3.8-flash")}})
         self.fallback("unavailable:google", vendor="google")
 
     def test_fallback_cli_missing(self):
@@ -1284,12 +1352,14 @@ class TaskTest(RouteBase):
         self.tasks(r={"base": "review", "vendor": "openai"})
         self.assertEqual(self.task("r", "--author-vendor", "claude")[0], 2)
 
-    def test_task_ask_user_follows_the_base_role(self):
-        self.tasks(d={"base": "design", "model": "claude-fable-5-2", "effort": "high"})
+    def test_a_task_grade_is_the_base_and_only_a_requested_raise_asks(self):
+        self.tasks(d={"base": "design", "grade": "S"})  # the user's own configuration: not a raise
         r = self.task("d", "--orchestrator-model", "claude-sonnet-5-5", "--orchestrator-effort", "high")[1]
-        self.assertEqual((r["model"], r["ask_user"]), ("claude-fable-5-2", True))
+        self.assertEqual((r["model"], r["grade"], r["ask_user"]), ("claude-fable-5-2", "S", False))
         self.tasks(i={})
-        self.assertIs(self.task("i", "--orchestrator-model", "claude-haiku-5-5", "--orchestrator-effort", "low")[1]["ask_user"], False)
+        r = self.task("i", "--grade", "S")[1]
+        self.assertEqual((r["grade"], r["ask_user"]), ("S", True))
+        self.assertIn("raised:grade:B->S", r["reason"])
 
     def test_usage_errors(self):
         self.tasks(a={}, b={"base": "design"})

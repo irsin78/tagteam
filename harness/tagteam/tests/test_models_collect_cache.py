@@ -580,7 +580,7 @@ class WeeklyBase(CacheBase):
         proj = os.path.join(self.tmp, name)
         folder = os.path.join(proj, ".claude", "tagteam")
         os.makedirs(folder)
-        for fname in ("models_collect.py", "state.py", "models.json"):  # no run.py, no role_guard.py
+        for fname in ("models_collect.py", "state.py", "grading.py", "models.json"):  # no run.py, no role_guard.py
             shutil.copy(os.path.join(TAGTEAM, fname), folder)
         return proj
 
@@ -609,6 +609,26 @@ class WeeklyBase(CacheBase):
             return subprocess.run(argv, cwd=self.bin, env=full, capture_output=True, text=True, timeout=120)
         with open(stdout_file, "a", encoding="utf-8") as out:
             return subprocess.run(argv, cwd=self.bin, env=full, stdout=out, stderr=subprocess.PIPE, text=True, timeout=120)
+
+class BinCopyWithoutGradingTest(unittest.TestCase):
+    """The daily job's copy in ~/.tagteam/bin/ has only models_collect.py and state.py: grading.py is imported lazily."""
+
+    def test_the_module_imports_and_parses_daily_without_grading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ("models_collect.py", "state.py"):
+                shutil.copy(os.path.join(TAGTEAM, name), folder)
+            code = ("import sys; sys.path.insert(0, sys.argv[1]); import models_collect as m; "
+                    "assert 'grading' not in sys.modules, 'grading imported at load'\n"
+                    "try:\n    m.grading_module()\nexcept ImportError:\n    print('no grading')")
+            env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+            done = subprocess.run([sys.executable, "-I", "-c", code, folder], cwd=folder, env=env, capture_output=True,
+                                  text=True, timeout=60)
+            self.assertEqual((done.returncode, done.stdout.strip()), (0, "no grading"), done.stderr)
+            done = subprocess.run([sys.executable, "-I", os.path.join(folder, "models_collect.py"), "--daily", "--help"],
+                                  cwd=folder, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            self.assertIn("--daily", done.stdout)
+
 
 class WeeklyTest(WeeklyBase):
     def test_stdout_redirected_to_the_log_writes_the_summary_once(self):
@@ -1042,9 +1062,11 @@ class VersionLineTest(unittest.TestCase):
     def test_the_collector_imports_only_the_standard_library_and_state(self):
         with open(os.path.join(TAGTEAM, "models_collect.py"), encoding="utf-8") as f:
             text = f.read()
-        mine = set(re.findall(r"^(?:import|from) (\w+)", text, re.M)) | set(re.findall(r"^\s+import (\w+)", text, re.M))
+        top = set(re.findall(r"^(?:import|from) (\w+)", text, re.M))
+        nested = set(re.findall(r"^\s+(?:import|from) (\w+)", text, re.M))
         project_modules = {n[:-3] for n in os.listdir(TAGTEAM) if n.endswith(".py")} - {"models_collect"}
-        self.assertEqual(mine & project_modules, {"state"})
+        self.assertEqual(top & project_modules, {"state"})  # what the daily job's copy in ~/.tagteam/bin/ has beside it
+        self.assertEqual(nested & project_modules, {"grading"})  # only inside a function a project's own run reaches
 
 
 if __name__ == "__main__":

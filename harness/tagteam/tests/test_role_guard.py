@@ -654,10 +654,11 @@ class RoleGuardTest(GuardCase):
 
     def test_pin_notice_effort_or_grade_only_pin_shows_all(self):
         self.local({"roles": {"implement": {"effort": "high"}, "design": {"grade": "S"},
-                              "read": {"effort": "low", "grade": "B"}}})
+                              "read": {"effort": "low", "grade": "B"}, "translate": {"grade": "D"}}})
         self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin implement - effort high (hosts: all)",
                                                   "TAGTEAM: pin design - grade S (hosts: all)",
-                                                  "TAGTEAM: pin read - effort low grade B (hosts: all)"])
+                                                  "TAGTEAM: pin read - effort low grade B (hosts: all)",
+                                                  "TAGTEAM: pin translate - grade D (hosts: all)"])  # D: grading.py's lowest
 
     def test_pin_notice_review_and_translate_pins_show_all(self):
         self.local({"roles": {"review": {"model": "gpt-6.2-astra"}, "translate": {"vendor": "google"}}})

@@ -34,8 +34,8 @@ what the router changes for that host, are in that host's notes in `hosts.md`.
 
 Before opening, tell the user in one sentence which model/effort does what and
 why, plus the router's notice line. Ask the user first when the router returns
-`ask_user: true` (a *design session* more capable or more expensive than the
-orchestrator); `null` means it lacked the orchestrator's model and effort.
+`ask_user: true` (a raise that reaches grade S or effort xhigh/max; a worker stronger than
+the orchestrator alone is no reason to ask).
 When the notice says "Not the host vendor", tell the user that reason before opening the worker.
 
 ## 2. Roles
@@ -108,8 +108,17 @@ reviews are grouped and how deep they go (by consequence, not file count):
   protection: regression checks and two deep reviews: one, the fixes, then a second
   review of the fixed result (another reviewer model when one is available).
 
-Reviewers use a model of a different maker than the author at least at the author's grade; if none is
+Reviewers use a model of a different maker than the author at the author's grade (the router's pick for it); if none is
 available, report "no independent review - incomplete" and do not mark the unit done.
+
+Grades follow difficulty and rise only on failure. Route every unit at the grade its difficulty calls for (a review: the
+author's grade) and never raise a grade or an effort ahead of time, however important the change looks. Raise one step
+(a higher effort of the same model with `--raise-effort`, or the next grade with `--grade`) only after a run at that
+grade failed: a worker failed twice on
+the same cause, or a review blocker was not fixed by the worker's fixes. Tell the user about every raise, with the reason;
+ask first, with the reason and the rough cost in one line, before a raise to grade S or a second raise (subscription usage
+is shared with the user's own work). The router's notice states every raise. A unit whose difficulty is S from the start
+needs no question: the notice line tells.
 Findings go back to the worker that wrote the change. After its fixes the orchestrator
 checks the new diff against the findings (Tier 2: the second review does this). A
 blocker left after the last review is reported as incomplete.

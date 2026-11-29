@@ -36,8 +36,8 @@ class PartnerBase(RouteBase):
 class RegistryTest(PartnerBase):
     def test_the_registration_matches_the_design(self):
         data = shipped()
-        for mid, vendor_grades in (("claude-opus-5-5@agy", {"low": "B", "medium": "B", "high": "A"}),
-                                   ("claude-sonnet-5-5@agy", {"low": "C", "medium": "C", "high": "B"})):
+        for mid, vendor_grades in (("claude-opus-5-5@agy", {"low": None, "medium": "B", "high": "B"}),
+                                   ("claude-sonnet-5-5@agy", {"low": None, "medium": "C", "high": "C"})):
             m = data["models"][mid]
             self.assertEqual((m["vendor"], m["maker"], m["pool"], m["cli_id"], m["fallback_only"]),
                              ("google", "claude", "google-partner", mid.split("@")[0], True))
@@ -128,9 +128,11 @@ class SubstituteTest(PartnerBase):
         self.assertEqual(r["launch"].get("escalate"), None)
         r = self.assertPick(self.route("implement", host="agy"), "claude-opus-5-5@agy", "medium", "run")
         self.assertEqual(r["grade"], "B")
-        r = self.assertPick(self.route("design", host="agy"), "claude-opus-5-5@agy", "high", "run")
+        # no partner cell qualifies for A (Opus high is B): another vendor at A, never a partner of another grade
+        r = self.assertPick(self.route("design", host="agy"), "gpt-6.2-sol", "medium", "run")
         self.assertEqual(r["grade"], "A")
-        r = self.assertPick(self.route("read", host="agy"), "claude-sonnet-5-5@agy", "low", "run")
+        # C follows the maker's rules: claude's low is excluded
+        r = self.assertPick(self.route("read", host="agy"), "claude-sonnet-5-5@agy", "medium", "run")
         self.assertEqual(r["grade"], "C")
 
     def test_partner_pool_exhausted_too_goes_to_another_vendor(self):
@@ -152,25 +154,22 @@ class SubstituteTest(PartnerBase):
         self.exh("claude")
         for host in ("claude-desktop", "claude"):
             with self.subTest(host):
-                design = self.assertPick(self.route("design", host=host), "claude-opus-5-5@agy", "high", "run")
-                self.assertEqual((design["vendor"], design["maker"], design["pool"]), ("google", "claude", "google-partner"))
-                self.assertNotIn("native_model_cap", design["reason"])
-                self.assertNotIn("escalate", design["launch"])
-                self.assertIn("claude exhausted until", design["notice"])
-                self.assertIn("substituted claude-opus-5-5@agy (google-partner quota)", design["notice"])
-                cmd = design["launch"]["command"]
+                impl = self.assertPick(self.route("implement", host=host), "claude-opus-5-5@agy", "medium", "run")
+                self.assertEqual((impl["vendor"], impl["maker"], impl["pool"]), ("google", "claude", "google-partner"))
+                self.assertNotIn("native_model_cap", impl["reason"])
+                self.assertNotIn("escalate", impl["launch"])
+                self.assertIn("claude exhausted until", impl["notice"])
+                self.assertIn("substituted claude-opus-5-5@agy (google-partner quota)", impl["notice"])
+                cmd = impl["launch"]["command"]
                 self.assertEqual((cmd[cmd.index("--vendor") + 1], cmd[cmd.index("--model") + 1], cmd[cmd.index("--effort") + 1]),
-                                 ("google", "claude-opus-5-5@agy", "high"))
-                self.assertPick(self.route("implement", host=host), "claude-opus-5-5@agy", "medium", "run")
-                self.assertPick(self.route("read", host=host), "claude-sonnet-5-5@agy", "low", "run")
-        # the native session cap does not apply to an agy run; ask_user is still judged against the orchestrator
-        r = self.route("design", "--orchestrator-model", "claude-haiku-5-5", "--orchestrator-effort", "low")[1]
+                                 ("google", "claude-opus-5-5@agy", "medium"))
+                self.assertPick(self.route("read", host=host), "claude-sonnet-5-5@agy", "medium", "run")
+                # no partner cell qualifies for A: the next vendor at the same grade
+                self.assertPick(self.route("design", host=host), "gpt-6.2-sol", "medium", "run")
+        # the native session cap does not apply to an agy run; a stand-in asks nothing
+        r = self.route("implement", "--orchestrator-model", "claude-haiku-5-5", "--orchestrator-effort", "low")[1]
         self.assertEqual((r["model"], r["launch"]["kind"]), ("claude-opus-5-5@agy", "run"))
         self.assertNotIn("native_model_cap", r["reason"])
-        self.assertIs(r["ask_user"], True)
-        self.assertIn("grade A is above the orchestrator's C", r["ask_reason"])
-        r = self.route("design", "--orchestrator-model", "claude-opus-5-5", "--orchestrator-effort", "high")[1]
-        self.assertEqual(r["model"], "claude-opus-5-5@agy")
         self.assertIs(r["ask_user"], False)
 
     def test_claude_is_substituted_in_its_own_place_on_other_hosts(self):
@@ -211,23 +210,23 @@ class SubstituteTest(PartnerBase):
         self.exh("claude")
         env = dict(CLIS)
         del env["TAGTEAM_CLI_GOOGLE"]
-        r = self.route("design", env=env)[1]
+        r = self.route("implement", env=env)[1]
         self.assertEqual(r["vendor"], "openai")
         self.assertIn("cli_missing:google", r["reason"])
 
     def test_the_available_list_decides_with_the_cli_id(self):
         self.exh("google")
         self.local({"available": {"google": {"ids": ["gemini-4-hydrogen-high", "claude-opus-5-5-high"]}}})
-        self.assertPick(self.route("design", host="agy"), "claude-opus-5-5@agy", "high", "run")
-        self.assertEqual(self.route("implement", host="agy")[1]["vendor"], "openai")  # no Sonnet in the list
+        self.assertPick(self.route("implement", host="agy"), "claude-opus-5-5@agy", "high", "run")  # medium is not listed
         self.local({"available": {"google": {"ids": ["gemini-4-hydrogen-high", "claude-opus-5-5@agy-high"]}}})
-        self.assertEqual(self.route("design", host="agy")[1]["vendor"], "openai")  # the registry id is not a CLI id
+        self.assertEqual(self.route("implement", host="agy")[1]["vendor"], "openai")  # the registry id is not a CLI id
 
     def test_enabled_false_removes_a_partner(self):
         self.exh("google")
         self.assertPick(self.route("implement", host="agy"), "claude-opus-5-5@agy", "medium")
         self.local({"models": {"claude-opus-5-5@agy": {"enabled": False}}})
-        self.assertPick(self.route("implement", host="agy"), "claude-sonnet-5-5@agy", "high")
+        self.assertPick(self.route("implement", host="agy"), "gpt-6.2-sol", "low")  # B starts at Opus: Sonnet is no stand-in
+        self.assertPick(self.route("read", host="agy"), "claude-sonnet-5-5@agy", "medium")
 
     def test_bench_orders_the_partner_candidates(self):
         self.exh("google")
@@ -311,11 +310,12 @@ class IndependenceTest(PartnerBase):
 
     def test_the_agy_claude_can_review_a_non_claude_author(self):
         self.exh("claude")
-        r = self.assertPick(self.route("review", "--author-vendor", "google"), "claude-opus-5-5@agy", "high", "run")
+        r = self.assertPick(self.route("review", "--author-vendor", "google", "--grade", "B"), "claude-opus-5-5@agy", "medium",
+                            "run")
         self.assertEqual((r["maker"], r["pool"]), ("claude", "google-partner"))
         self.assertIn("claude exhausted until", r["notice"])
         # an openai author may be reviewed by it too
-        self.assertPick(self.route("review", "--author-vendor", "openai"), "claude-opus-5-5@agy", "high")
+        self.assertPick(self.route("review", "--author-vendor", "openai", "--grade", "B"), "claude-opus-5-5@agy", "medium")
 
     def test_claude_author_with_claude_and_google_exhausted_is_reviewed_by_openai_or_incomplete(self):
         self.exh("claude", "google")
@@ -330,7 +330,7 @@ class IndependenceTest(PartnerBase):
         self.assertEqual(code, 0)
         self.assertEqual(r["maker"], "openai")  # first non-claude vendor on the claude host
         self.assertIn("author_vendor_excluded:claude", r["reason"])
-        self.assertEqual(r["grade"], "A")  # from the @agy model's grades
+        self.assertEqual(r["grade"], "B")  # the @agy cell's own grade
 
     def test_an_author_vendor_that_matches_neither_maker_nor_vendor_is_a_usage_error(self):
         code, _ = self.route("review", "--author-model", "claude-opus-5-5@agy", "--author-effort", "high", "--author-vendor", "openai")

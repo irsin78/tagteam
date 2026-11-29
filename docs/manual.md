@@ -329,16 +329,17 @@ Consequences:
 ### 3.2 Worker definitions
 
 Subagents with a fixed definition carry their own model and effort. The router does not choose them, and an update restores
-them to the shipped values.
+them to the shipped values. Each one pins its host vendor's grade pick for the role (the first entry of
+`defaults.<vendor>.<grade>`), so the default route launches it.
 
 | Host | Name | Model, effort | Tools or limits |
 |---|---|---|---|
-| Claude | `designer` | `opus`, high | Read, Grep, Glob, Write; writes one design document |
-| Claude | `implementer` | `opus`, medium | Read, Write, Edit, Bash, Grep, Glob |
-| Claude | `reader` | `haiku`, high | Read, Grep, Glob, Bash; read-only |
+| Claude | `designer` | `claude-fable-5-2`, low | Read, Grep, Glob, Write; writes one design document |
+| Claude | `implementer` | `claude-opus-5-5`, medium | Read, Write, Edit, Bash, Grep, Glob |
+| Claude | `reader` | `claude-sonnet-5-5`, medium | Read, Grep, Glob, Bash; read-only |
 | Codex | `designer` | `gpt-6.2-sol`, medium | `.codex/agents/designer.toml`; writes one design document |
 | Codex | `implementer` | `gpt-6.2-sol`, low | `.codex/agents/implementer.toml` |
-| Codex | `reader` | `gpt-6.1-terra`, low | `.codex/agents/reader.toml` |
+| Codex | `reader` | `gpt-6.1-terra`, medium | `.codex/agents/reader.toml` |
 
 A review by another vendor goes through the launcher (section 7); the router says which to use (`launch.kind`, section 5).
 
@@ -432,19 +433,29 @@ orchestrator relays to you: `<role> -> <model> (<effort>, <vendor>, grade <g>) v
 |---|---|---|---|
 | `design` | A | no | judgement is the product |
 | `implement` | B | no | bounded units with a brief and checks |
-| `review` | A | yes | needs the author's grade, other maker; `--author-vendor` (the author's maker) required; pass `--grade` of the author's model and effort |
+| `review` | the author's | yes | needs the author's grade, other maker; `--author-vendor` (the author's maker) required; pass `--author-model` and `--author-effort` (the author's cell grade is then the grade) or `--grade` |
 | `read` | C | yes | bulk reading; conclusions carry `path:line` evidence |
 | `translate` | B | no | vendors in the order google, openai, claude |
 
-With `--json` the result has `status`, `role`, `model`, `effort`, `vendor`, `maker`, `pool`, `grade`, `launch`, `ask_user`, `reason` and
-`notice`; a successful result (`status` ok) for `design`, `implement` and `read` also has `off_host_vendor` (true when the model is not of the host vendor, the
+With `--json` the result has `status`, `role`, `model`, `effort`, `vendor`, `maker`, `pool`, `grade` (the grade routed at; for a
+pinned model the pinned cell's own grade), `cell_grade` (the chosen cell's own grade, see Grades below), `launch`, `ask_user`,
+`ask_reason`, `reason` and `notice`; a successful result (`status` ok) for `design`, `implement` and `read` also has `off_host_vendor` (true when the model is not of the host vendor, the
 first vendor of `hosts.<host>`) and, when true, `off_host_cause`. `launch.kind` is `session` (Claude Code desktop: `start_session` with that model and effort), `subagent` (a worker
 definition that fixes model and effort, or on Codex the `default` agent with `model` and `reasoning_effort`) or `run`
 (execute `launch.command`, a `run.py` call with `<PROMPT_FILE>` to fill in, run by the Python that runs the router; on Codex
 `escalate: true` means request escalated permissions). A `subagent` is offered only when the definition's model and effort
 equal the chosen ones. When the notice ends "Not the host vendor (<vendor>): <cause>." the orchestrator tells you that cause
-before it opens the worker. `ask_user: true` means a design worker would outrank or cost more than the orchestrator: ask first;
-`null` means the router lacked the orchestrator's model and effort. How to open each kind: [hosts.md](../harness/skills/cycle/hosts.md).
+before it opens the worker. How to open each kind: [hosts.md](../harness/skills/cycle/hosts.md).
+
+**Raises.** The router never raises by itself: not a higher grade, not a higher effort, and never xhigh or max. When a vendor
+has no usable cell at the grade, the route goes to another vendor at the same grade; when none has one it fails (exit 4, a
+review exit 3) with "no usable model found at grade <g>". A raise is asked for, after a failure: `--grade <next grade>` above
+the role's grade (a review: above the author's cell grade), or `--raise-effort`, which takes the chosen cell's model at its next
+effort within the vendor's `max_effort` (exit 4 with "cannot raise the effort of ..." when there is none). Every raise is stated
+in the notice ("Grade raised from B to A (requested).", "effort raised from medium to high (requested)") and tagged in `reason`
+(`raised:grade:B->A`, `raised:effort:medium->high`). `ask_user` is `true` only when a raise reaches grade S or effort xhigh or max:
+ask the user first (reason and rough cost in one line). A grade the role, a `roles` pin or a task sets is not a raise, and a
+worker stronger or more expensive than the orchestrator is no reason to ask.
 
 Exit codes: 0 chosen; 2 usage or configuration error; 3 no independent reviewer (`status` is `incomplete`); 4 no usable
 model.
@@ -456,8 +467,7 @@ execution half of agy's Orchestrator model may be a weaker model; a pinned revie
 `orchestrators` block of `models.json`: the router compares it as that entry's `compare_as` model and effort, appends `Orchestrator compared as
 gemini-4-argon high (assumed, not measured).` (for Neon) to the notice, and takes no `--orchestrator-effort` (exit 2). `run.py` refuses
 that id (`not registered`): it can orchestrate, not be launched. On Claude hosts a missing `--orchestrator-effort` falls back
-to `CLAUDE_EFFORT`; on other hosts it does not, since an agy started from Claude inherits that variable, and `ask_user` stays
-`null` when there is nothing to compare with.
+to `CLAUDE_EFFORT` for the native session cap; on other hosts it does not, since an agy started from Claude inherits that variable.
 
 **Registry fields (`models.json`).** Each model has a `vendor` (the CLI that runs it), optionally:
 
@@ -481,9 +491,22 @@ spent by effort (how long the model reasons), not by the Artificial Analysis cos
 tasks are cheap at every effort would otherwise be sent to its highest efforts. An effort you fix yourself (`roles.<role>.effort`,
 a task's `effort`) is honoured even above the limit. Any other word is a configuration error (exit 2).
 
-**Grades.** A grade (S, A, B, C) belongs to a model **at an effort**: a table `grades` per model in `models.json`. The
-floors and cost ceilings that produced it (`grading.floors`, `grading.caps`) are in
-[design.md](design.md#7-grading-and-routing). The collector flags a model whose index and `grades` disagree (section 8).
+**Grades.** A grade (S, A, B, C, D) belongs to a model **at an effort** (a cell). The rules are the `grading` block of
+`models.json`, applied by `harness/tagteam/grading.py`:
+
+| Key | Meaning |
+|---|---|
+| `efforts` | the efforts a grade may pick by itself: `low`, `medium`, `high` (xhigh and max only through `--raise-effort` or an effort you fix) |
+| `floors` | minimum Artificial Analysis index per grade: S 55, A 52, B 40, C 26 (D has none) |
+| `bottom` | each maker's lowest model: `claude-haiku-5-5`, `gpt-6-luna`, `gemini-3.8-flash` |
+| `rules` | per grade: B `min_model` (claude from Opus up, openai from Sol up); C `no_bottom` and `no_efforts` (claude and openai low); D `bottom_only`, `vendors` (claude, openai) and the same `no_efforts` |
+
+A cell qualifies for a grade when its effort is in `efforts`, its index reaches the floor and the grade's rules hold (rules
+are looked up by the model's `maker`, so an `@agy` Claude follows claude's). A grade picks the qualifying cell with the lowest
+cost per task. A cell's own grade (`grades` in `models.json`, `cell_grade` in a result) is the highest grade it qualifies for,
+xhigh and max included, or `null` below every grade. `grades` and the ladders `defaults.<vendor>.<grade>` (the qualifying cells,
+the pick first) are the committed result for the last benchmark, so routing works without one. The collector proposes a change
+when a fresh index changes a cell's grade or a ladder's pick (section 8). Why: [design.md](design.md#7-grading-and-routing).
 
 ### 5.1 How a choice is made
 
@@ -495,18 +518,18 @@ floors and cost ceilings that produced it (`grading.floors`, `grading.caps`) are
    `--author-vendor` does not reorder other roles), and vendors whose
    CLI is missing are skipped. A vendor whose own pool is in `exhausted.json` is skipped too, after the stand-in below.
    The first vendor that has a candidate wins.
-2. **Candidates.** Every registered model (not `fallback_only`) and effort of that vendor whose `grades` entry equals the role's grade, not above the vendor's `max_effort` (below) unless you fixed that effort, and that
+2. **Candidates.** Every registered model (not `fallback_only`) and effort of that vendor that qualifies for the role's grade (Grades, above), not above the vendor's `max_effort` unless you fixed that effort, and that
    is usable: plan not `none` and not below the model's `min_plan` (section 5.2), not hidden by `models.<id>.enabled`, and listed in a fresh `available` list (no list, or a stale one, counts as offering
    everything: section 5.2). A model marked `"candidate": true` in `models.json` is never a candidate here; only a `roles.<role>.model`
    pin can select it.
-3. **Pick order.** The first rule that matches any candidate decides: cost known and within `grading.caps` for the
-   grade: highest index; no cost but an index: highest index; cost above the cap: lowest cost; nothing known: the first
-   usable entry of `defaults.<vendor>.<grade>`, else the first model in `models.json` at its lowest effort. Values come from
-   `bench.local.json` at exactly that effort.
+3. **Pick order.** Cells with index and cost: the lowest cost per task, then the higher index, then `models.json` order.
+   Cells with an index but no cost only when no candidate has a cost (higher index first). Cells with no index last: in the
+   order of `defaults.<vendor>.<grade>`, then the committed grade closest to the one asked, then the weaker model at the lower
+   effort. Values come from `bench.local.json` at exactly that effort.
 4. **Orchestrator cap.** A native Claude session may not use a model listed earlier in `models.json` than the
-   orchestrator's (earlier means stronger) or a higher effort. Candidates inside the cap are preferred; if none is, the
-   launch becomes a `run.py` command. Without `--orchestrator-model` and `--orchestrator-effort` the notice adds "Check
-   orchestrator cap."
+   orchestrator's (earlier means stronger) or a higher effort. The cap does not change the pick: such a pick is launched as a
+   `run.py` command instead (`native_model_cap`). Without `--orchestrator-model` and `--orchestrator-effort` the notice adds
+   "Check orchestrator cap."
 
 **Stand-in models (`fallback_only`).** They are picked only when the quota a role slot wants is used up, never otherwise, so
 without an exhaustion the route table is as if they were not registered. When the pool `google` is exhausted and the role wants
@@ -519,7 +542,8 @@ to the next vendor as before.
 
 `reason` lists what happened: `default`, `substituted:<from>→<to>` (a vendor, or the pool of a stand-in), `plan_free_last:<vendor>`,
 `author_vendor_excluded:<vendor>` (review only), `pin_other_vendor:<role>`, `exhausted_skip:<vendor>`, `cli_missing:<vendor>`, `native_model_cap`, `effort_clamped`,
-`user_override`, `agy_review_floor_A`, `override_below_floor`, `bench:local`, `bench:none`.
+`user_override`, `agy_review_floor_A`, `override_below_floor`, `raised:grade:<from>-><to>`, `raised:effort:<from>-><to>`,
+`raise_effort_impossible`, `bench:local`, `bench:none`.
 
 ### 5.2 Per-machine settings: `models.local.json`
 
@@ -556,7 +580,7 @@ plan is never a candidate, also not through a `roles` or `tasks` model pin; set 
 judged by availability alone and count as `pro` when no plan is named. Google, with no `plans.google` entry, is inferred from the
 fresh `available` list (from `agy models`): an id of a `min_plan: ultra` model means `ultra`, otherwise a Pro-class id means
 `pro`, otherwise (an empty list included) `free`. Pro-class is read from `models.json`: the built-in orchestrator ids
-(`orchestrators`) and every effort of a model that reaches grade A at some effort. With no fresh list (missing, or `checked` older
+(`orchestrators`) and every effort of a model that reaches grade B at some effort. With no fresh list (missing, or `checked` older
 than 3 days, in the future or unreadable) nothing can be inferred and google counts as `free`: models that need `pro` or `ultra`
 (Carbon, `pro`) drop out, and google moves last in the default order (on `--host agy` it stays first for `design`, `implement`
 and `read`). The route's `reason` gets `plan_free_last:google` (not in that host-first case), with
@@ -807,7 +831,10 @@ cache and fetch only what is older than 6 days or missing; `--refresh` fetches r
 - `--daily` is the machine task's command (section 8.2); `--weekly` does the same, for a task registered before `--daily`.
 
 Change kinds in a proposal: `new_model`, `efforts_dropped`, `missing_registered`, `bench_changed`, `bench_added`,
-`grade_changed`. List changes (a registered model now offered or no longer offered) are not proposed: the daily job writes
+`grade_changed` (a cell's grade under the `grading` rules differs from `grades`) and `pick_changed` (a vendor's grade picks
+another cell than the first entry of `defaults.<vendor>.<grade>`; it carries `old`, `new` and the whole new `ladder`). The
+collector computes both with `grading.py`, imported only in a project's own run: the daily job's copy in `~/.tagteam/bin/`
+computes no grades. List changes (a registered model now offered or no longer offered) are not proposed: the daily job writes
 the lists, and a proposal whose only difference would be a list is not announced.
 
 ### 8.1 Applying a proposal

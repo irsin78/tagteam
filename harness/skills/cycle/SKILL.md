@@ -128,7 +128,7 @@ latest message, not in edits to earlier context.
 
 ## 6. Verification and cross-vendor review (AGENTS.md section 4)
 
-- Every unit gets a review by another vendor at least at the author's grade (router `--role review`);
+- Every unit gets a review by another vendor at the author's grade (router `--role review` with that grade; never a higher one up front);
   the tier sets when and how deep: Tier 1 when the unit returns, Tier 2 twice (review,
   fixes, second review) before anything builds on it, Tier 0 batched at a cut point.
 - Cut points: before the next unit builds on a result, and before merging a branch. At
@@ -161,8 +161,9 @@ latest message, not in edits to earlier context.
 
 - NEEDS_INPUT: answer from the spec and design if they settle it. Otherwise ask the user and
   keep independent units running.
-- Failure: send the cause and the failing check back once. Stop after the same cause fails
-  twice and report the unit as blocked with evidence.
+- Failure: send the cause and the failing check back once. When the same cause fails twice, raise one step (a higher
+  effort, or the next grade; AGENTS.md section 4, the user's consent first for grade S) and try once more; if that fails
+  too, report the unit as blocked with evidence. Never raise a grade or effort before a run at the routed grade failed.
 - Exhaustion: the router records it and substitutes the same grade on another vendor;
   say so in the notice line. If review independence cannot be kept, report incomplete.
 - When the router's notice says "Not the host vendor (<vendor>): <cause>.", tell the user that cause before opening

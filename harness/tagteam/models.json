@@ -2,8 +2,17 @@
   "schema": 1,
   "updated": "2026-11-21",
   "aa_new_model_days": 120,
-  "_order": "Only the newest version of a model family is registered (an older one goes to `unregistered`, superseded). Models are listed most capable first within a vendor: an earlier model is stronger than a later one of the same vendor (route.py uses this for the orchestrator cap and as the last tie-break). Grades are per (model, effort) and follow grading.floors applied to Artificial Analysis index values. A model may carry `min_plan` (free, pro or ultra; default free: the lowest plan of its vendor that offers it; route.py never picks a model whose min_plan is above the vendor's plan, named in models.local.json plans or, for google, inferred from the available list), `maker` (who built it, default its vendor: the unit of review independence), `pool` (the quota it draws on, default its vendor), `cli_id` (the name the vendor CLI knows, default the id) and `fallback_only` (chosen only when the pool of the vendor the role wants is exhausted: agy's Claude models, ids ending @agy; the one exception is a user pin of that model id in models.local.json roles or tasks, whose pool and maker checks still apply). A vendor may carry `max_effort` (an effort word, optional): the route drops that vendor's cells above it from the candidates, unless the user fixed that effort in models.local.json roles or tasks. It exists because a subscription quota is spent by effort (reasoning length), not by the Artificial Analysis cost per task, which the grade choice reads. Without bench.local.json the route takes the first usable entry of defaults[vendor][grade], else the first model in this order at its lowest effort of that grade.",
-  "grading": {"floors": {"S": 57.85, "A": 49.05, "B": 32.5}, "caps": {"S": 10, "A": 4, "B": 2.5, "C": 0.2}},
+  "_order": "Only the newest version of a model family is registered (an older one goes to `unregistered`, superseded). Models are listed most capable first within a vendor: an earlier model is stronger than a later one of the same vendor (route.py uses this for the orchestrator cap and as the last tie-break). Grades are per (model, effort): the highest grade a cell qualifies for under the grading block (grading.py), from Artificial Analysis index values; a grade picks its cheapest qualifying cell (cost per task) among grading.efforts. A model may carry `min_plan` (free, pro or ultra; default free: the lowest plan of its vendor that offers it; route.py never picks a model whose min_plan is above the vendor's plan, named in models.local.json plans or, for google, inferred from the available list), `maker` (who built it, default its vendor: the unit of review independence), `pool` (the quota it draws on, default its vendor), `cli_id` (the name the vendor CLI knows, default the id) and `fallback_only` (chosen only when the pool of the vendor the role wants is exhausted: agy's Claude models, ids ending @agy; the one exception is a user pin of that model id in models.local.json roles or tasks, whose pool and maker checks still apply). A vendor may carry `max_effort` (an effort word, optional): the route drops that vendor's cells above it from the candidates, unless the user fixed that effort in models.local.json roles or tasks. It exists because a subscription quota is spent by effort (reasoning length), not by the Artificial Analysis cost per task, which the grade choice reads. defaults[vendor][grade] is the ladder (the qualifying cells, the pick first) computed from the last benchmark; without bench.local.json the route takes its first usable entry, else the first qualifying model in this order at its lowest effort.",
+  "grading": {
+    "efforts": ["low", "medium", "high"],
+    "floors": {"S": 55, "A": 52, "B": 40, "C": 26},
+    "bottom": {"claude": "claude-haiku-5-5", "openai": "gpt-6-luna", "google": "gemini-3.8-flash"},
+    "rules": {
+      "B": {"min_model": {"claude": "claude-opus-5-5", "openai": "gpt-6.2-sol"}},
+      "C": {"no_bottom": true, "no_efforts": {"claude": ["low"], "openai": ["low"]}},
+      "D": {"bottom_only": true, "vendors": ["claude", "openai"], "no_efforts": {"claude": ["low"], "openai": ["low"]}}
+    }
+  },
   "vendors": {
     "claude": {"cli": "claude", "host": "claude", "model_arg": "{model}", "aa_creator": "Anthropic", "cooldown_minutes": 60},
     "openai": {"cli": "codex", "host": "codex", "model_arg": "{model}", "aa_creator": "OpenAI", "cooldown_minutes": 60, "max_effort": "high"},
@@ -24,22 +33,24 @@
   },
   "defaults": {
     "claude": {
-      "S": ["claude-fable-5-2:high", "claude-opus-5-5:max"],
-      "A": ["claude-fable-5-2:low", "claude-fable-5-2:medium", "claude-opus-5-5:high"],
-      "B": ["claude-opus-5-5:medium", "claude-sonnet-5-5:high", "claude-haiku-5-5:max"],
-      "C": ["claude-haiku-5-5:high"]
+      "S": ["claude-fable-5-2:medium", "claude-fable-5-2:high"],
+      "A": ["claude-fable-5-2:low", "claude-fable-5-2:medium", "claude-fable-5-2:high"],
+      "B": ["claude-opus-5-5:medium", "claude-fable-5-2:low", "claude-opus-5-5:high", "claude-fable-5-2:medium", "claude-fable-5-2:high"],
+      "C": ["claude-sonnet-5-5:medium", "claude-sonnet-5-5:high", "claude-opus-5-5:medium", "claude-opus-5-5:high", "claude-fable-5-2:medium", "claude-fable-5-2:high"],
+      "D": ["claude-haiku-5-5:medium", "claude-haiku-5-5:high"]
     },
     "openai": {
-      "S": ["gpt-6.2-astra:high"],
-      "A": ["gpt-6.2-sol:medium", "gpt-6.2-astra:medium", "gpt-6.2-sol:high"],
-      "B": ["gpt-6.2-sol:low", "gpt-6.1-terra:high"],
-      "C": ["gpt-6.1-terra:low", "gpt-6-luna:medium"]
+      "S": ["gpt-6.2-astra:medium", "gpt-6.2-astra:high"],
+      "A": ["gpt-6.2-sol:medium", "gpt-6.2-sol:high", "gpt-6.2-astra:medium", "gpt-6.2-astra:high"],
+      "B": ["gpt-6.2-sol:low", "gpt-6.2-sol:medium", "gpt-6.2-sol:high", "gpt-6.2-astra:low", "gpt-6.2-astra:medium", "gpt-6.2-astra:high"],
+      "C": ["gpt-6.1-terra:medium", "gpt-6.1-terra:high", "gpt-6.2-sol:medium", "gpt-6.2-sol:high", "gpt-6.2-astra:medium", "gpt-6.2-astra:high"],
+      "D": ["gpt-6-luna:medium", "gpt-6-luna:high"]
     },
     "google": {
-      "S": ["gemini-4-neon:high", "gemini-4-carbon:high"],
-      "A": ["gemini-4-neon:medium", "gemini-4-hydrogen:xhigh", "gemini-4-hydrogen:high", "gemini-4-argon:high", "gemini-4-carbon:low"],
-      "B": ["gemini-4-hydrogen:medium", "gemini-4-neon:low", "claude-opus-5-5@agy:medium", "claude-sonnet-5-5@agy:high"],
-      "C": ["gemini-3.8-flash:low", "gemini-4-hydrogen:low", "claude-sonnet-5-5@agy:low", "gemini-3.8-flash:medium", "claude-sonnet-5-5@agy:medium"]
+      "S": ["gemini-4-neon:high", "gemini-4-carbon:medium", "gemini-4-carbon:high"],
+      "A": ["gemini-4-neon:medium", "gemini-4-neon:high", "gemini-4-carbon:medium", "gemini-4-carbon:low", "gemini-4-carbon:high"],
+      "B": ["gemini-4-hydrogen:medium", "gemini-4-neon:low", "gemini-4-hydrogen:high", "gemini-4-neon:medium", "claude-opus-5-5@agy:medium", "claude-opus-5-5@agy:high", "gemini-4-neon:high", "gemini-4-carbon:medium", "gemini-4-argon:high", "gemini-4-carbon:low", "gemini-4-carbon:high", "gemini-4-argon:medium"],
+      "C": ["gemini-4-hydrogen:low", "claude-sonnet-5-5@agy:medium", "gemini-4-hydrogen:medium", "gemini-4-neon:low", "claude-sonnet-5-5@agy:high", "gemini-4-hydrogen:high", "gemini-4-neon:medium", "claude-opus-5-5@agy:medium", "claude-opus-5-5@agy:high", "gemini-4-neon:high", "gemini-4-carbon:medium", "gemini-4-argon:high", "gemini-4-carbon:low", "gemini-4-carbon:high", "gemini-4-argon:medium", "gemini-4-argon:low"]
     }
   },
   "unregistered": {
@@ -77,28 +88,28 @@
   },
   "models": {
     "claude-fable-5-2": {
-      "vendor": "claude", "grades": {"low": "A", "medium": "A", "high": "S", "xhigh": "S", "max": "S"}
+      "vendor": "claude", "grades": {"low": "A", "medium": "S", "high": "S", "xhigh": "S", "max": "S"}
     },
     "claude-opus-5-5": {
-      "vendor": "claude", "grades": {"low": "B", "medium": "B", "high": "A", "xhigh": "A", "max": "S"}
+      "vendor": "claude", "grades": {"low": null, "medium": "B", "high": "B", "xhigh": "S", "max": "S"}
     },
     "claude-sonnet-5-5": {
-      "vendor": "claude", "grades": {"low": "C", "medium": "C", "high": "B", "xhigh": "A", "max": "A"}
+      "vendor": "claude", "grades": {"low": null, "medium": "C", "high": "C", "xhigh": "C", "max": "A"}
     },
     "claude-haiku-5-5": {
-      "vendor": "claude", "grades": {"low": "C", "medium": "C", "high": "C", "xhigh": "B", "max": "B"}
+      "vendor": "claude", "grades": {"low": null, "medium": "D", "high": "D", "xhigh": "D", "max": "D"}
     },
     "gpt-6.2-astra": {
-      "vendor": "openai", "grades": {"low": "B", "medium": "A", "high": "S", "xhigh": "S", "max": "S"}
+      "vendor": "openai", "grades": {"low": "B", "medium": "S", "high": "S", "xhigh": "S", "max": "S"}
     },
     "gpt-6.2-sol": {
-      "vendor": "openai", "grades": {"low": "B", "medium": "A", "high": "A", "xhigh": "A", "max": "A"}
+      "vendor": "openai", "grades": {"low": "B", "medium": "A", "high": "A", "xhigh": "S", "max": "S"}
     },
     "gpt-6.1-terra": {
-      "vendor": "openai", "grades": {"low": "C", "medium": "B", "high": "B", "xhigh": "B"}
+      "vendor": "openai", "grades": {"low": null, "medium": "C", "high": "C", "xhigh": "C"}
     },
     "gpt-6-luna": {
-      "vendor": "openai", "grades": {"low": "C", "medium": "C", "high": "C", "xhigh": "C"}
+      "vendor": "openai", "grades": {"low": null, "medium": "D", "high": "D", "xhigh": "D"}
     },
     "gemini-4-neon": {
       "vendor": "google", "grades": {"low": "B", "medium": "A", "high": "S", "xhigh": "S"}, "label": "Gemini 4 Neon"
@@ -107,23 +118,23 @@
       "vendor": "google", "grades": {"low": "A", "medium": "S", "high": "S"}, "label": "Gemini 4 Carbon", "min_plan": "pro"
     },
     "gemini-4-hydrogen": {
-      "vendor": "google", "grades": {"low": "C", "medium": "B", "high": "A", "xhigh": "A"}, "label": "Gemini 4 Hydrogen"
+      "vendor": "google", "grades": {"low": "C", "medium": "B", "high": "B", "xhigh": "A"}, "label": "Gemini 4 Hydrogen"
     },
     "gemini-4-argon": {
-      "vendor": "google", "grades": {"low": "C", "medium": "B", "high": "A"}, "label": "Gemini 4 Argon"
+      "vendor": "google", "grades": {"low": "C", "medium": "B", "high": "B"}, "label": "Gemini 4 Argon"
     },
     "gemini-3.8-flash": {
-      "vendor": "google", "grades": {"low": "C", "medium": "C", "high": "C"}, "label": "Gemini 3.8 Flash"
+      "vendor": "google", "grades": {"low": null, "medium": null, "high": null}, "label": "Gemini 3.8 Flash"
     },
     "claude-opus-5-5@agy": {
       "vendor": "google", "maker": "claude", "pool": "google-partner", "cli_id": "claude-opus-5-5",
       "aa_slug": "claude-opus-5-5", "fallback_only": true, "label": "Claude Opus 5.5 (agy)",
-      "grades": {"low": "B", "medium": "B", "high": "A"}
+      "grades": {"low": null, "medium": "B", "high": "B"}
     },
     "claude-sonnet-5-5@agy": {
       "vendor": "google", "maker": "claude", "pool": "google-partner", "cli_id": "claude-sonnet-5-5",
       "aa_slug": "claude-sonnet-5-5", "fallback_only": true, "label": "Claude Sonnet 5.5 (agy)",
-      "grades": {"low": "C", "medium": "C", "high": "B"}
+      "grades": {"low": null, "medium": "C", "high": "C"}
     }
   }
 }

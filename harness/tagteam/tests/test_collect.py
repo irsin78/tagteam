@@ -521,48 +521,67 @@ class BenchTest(CollectTest):
                                       "max": {"index": 70.0, "cost_per_task": 5.0}})
         self.assertEqual((nova["efforts"], nova["label"], nova["release_date"], nova["vendor"]),
                          (["low", "max"], "Claude Nova 6", "2099-01-01", "claude"))
-        self.assertEqual(nova["grades"], {"low": "A", "max": "S"})  # index 50 and 70 against floors 48 and 54
+        self.assertEqual(nova["grades"], {"low": "B", "max": "S"})  # index 50 and 70 against the floors B 40 and S 55
 
-    def test_grade_for_uses_floors(self):
-        floors = {"S": 54, "A": 48, "B": 30}
-        got = [mc.grade_for(v, floors) for v in (54, 53.9, 48, 47.9, 30, 29.9, 0)]
-        self.assertEqual(got, ["S", "A", "A", "B", "B", "C", "C"])
+    def test_new_model_grades_use_the_grading_rules(self):
+        # a new model counts as its vendor's strongest: the floors and the per-vendor effort rules apply
+        aa = {e: {"index": v} for e, v in (("low", 55), ("medium", 52), ("high", 40))}
+        self.assertEqual(mc.new_model_grades(self.models, "claude", aa), {"low": "S", "medium": "A", "high": "B"})
+        low = {"low": {"index": 30}, "medium": {"index": 30}, "high": {"index": 25}}
+        self.assertEqual(mc.new_model_grades(self.models, "claude", low), {"low": None, "medium": "C", "high": None})
+        self.assertEqual(mc.new_model_grades(self.models, "google", low)["low"], "C")  # google keeps low at C
 
     def test_grade_changed_from_local_bench(self):
-        # synthetic values: fable high 40 falls to B (table says S); terra xhigh 50 rises to A (table says B);
-        # sonnet high 35 stays B; haiku has no score
+        # synthetic values: fable high 40 falls to B (table says S); terra xhigh 56 rises to S (table says C: S has only its
+        # floor); sonnet high 35 stays C; haiku has no score
         self.write_local_bench({
             "claude-fable-5-2": [self.entry("index", 40, "high")],
             "claude-sonnet-5-5": [self.entry("index", 35, "high")],
-            "gpt-6.1-terra": [self.entry("index", 50, "xhigh"), self.entry("cost_per_task", 0.2, "xhigh")]})
+            "gpt-6.1-terra": [self.entry("index", 56, "xhigh"), self.entry("cost_per_task", 0.2, "xhigh")]})
         _, prop = self.collect()
         got = {(c["model"], c["effort"]): c for c in self.by(prop, "grade_changed")}
         self.assertEqual(sorted(got), [("claude-fable-5-2", "high"), ("gpt-6.1-terra", "xhigh")])
         self.assertEqual({k: got[("claude-fable-5-2", "high")][k] for k in ("kind", "vendor", "old", "new", "index")},
                          {"kind": "grade_changed", "vendor": "claude", "old": "S", "new": "B", "index": 40})
-        self.assertEqual((got[("gpt-6.1-terra", "xhigh")]["old"], got[("gpt-6.1-terra", "xhigh")]["new"]), ("B", "A"))
+        self.assertEqual((got[("gpt-6.1-terra", "xhigh")]["old"], got[("gpt-6.1-terra", "xhigh")]["new"]), ("C", "S"))
         os.remove(os.path.join(self.cfg, "bench.local.json"))
         _, prop = self.collect()
         self.assertFalse(self.by(prop, "grade_changed"))  # no bench file, no grade changes
 
     def test_grade_changed_uses_fresh_aa_values(self):
-        # stored terra xhigh 45 matches the table (B); the fresh AA value 50 moves it to A
+        # stored terra xhigh 45 matches the table (C); the fresh AA value 56 moves it to S
         self.write_local_bench({"gpt-6.1-terra": [self.entry("index", 45, "xhigh")]})
         pages = [aa_fixture(1), aa_fixture(2)]
         for page in pages:
             for row in page["data"]:
                 if row["slug"] == "gpt-6-1-terra-xhigh":
-                    row["evaluations"]["artificial_analysis_intelligence_index"] = 50.0
+                    row["evaluations"]["artificial_analysis_intelligence_index"] = 56.0
         _, prop = self.run_aa(pages=pages)
         got = [(c["model"], c["effort"], c["old"], c["new"], c["index"]) for c in self.by(prop, "grade_changed")]
-        self.assertIn(("gpt-6.1-terra", "xhigh", "B", "A", 50.0), got)
+        self.assertIn(("gpt-6.1-terra", "xhigh", "C", "S", 56.0), got)
 
     def test_non_list_bench_entry_does_not_crash(self):
         with open(os.path.join(self.cfg, "bench.local.json"), "w", encoding="utf-8") as f:
-            json.dump({"models": {"claude-opus-5-5": 5, "gpt-6.1-terra": [self.entry("index", 50, "xhigh")]}}, f)
+            json.dump({"models": {"claude-opus-5-5": 5, "gpt-6.1-terra": [self.entry("index", 56, "xhigh")]}}, f)
         code, prop = self.collect()
         self.assertEqual(code, 0)
         self.assertEqual([c["model"] for c in self.by(prop, "grade_changed")], ["gpt-6.1-terra"])
+
+    def test_pick_changed_when_the_bench_pick_is_not_the_ladder_head(self):
+        # Fable low is cheaper than Opus medium here, so B (headed by Opus medium) picks Fable low
+        self.write_local_bench({
+            "claude-opus-5-5": [self.entry("index", 48, "medium"), self.entry("cost_per_task", 5.0, "medium")],
+            "claude-fable-5-2": [self.entry("index", 54, "low"), self.entry("cost_per_task", 3.0, "low")]})
+        _, prop = self.collect()
+        got = {(c["vendor"], c["grade"]): c for c in self.by(prop, "pick_changed")}
+        b = got[("claude", "B")]
+        self.assertEqual((b["old"], b["new"]), ("claude-opus-5-5:medium", "claude-fable-5-2:low"))
+        self.assertEqual(b["ladder"][:2], ["claude-fable-5-2:low", "claude-opus-5-5:medium"])
+        self.assertNotIn(("claude", "A"), got)  # Fable low still heads A
+        self.assertFalse([k for k in got if k[0] != "claude"])  # no values for the other vendors: their ladders hold
+        os.remove(os.path.join(self.cfg, "bench.local.json"))
+        _, prop = self.collect()
+        self.assertFalse(self.by(prop, "pick_changed"))  # no bench file, no ladder proposals
 
     def test_grade_changed_ignores_efforts_the_model_lacks(self):
         self.write_local_bench({"gpt-6.1-terra": [self.entry("index", 80, "max")]})

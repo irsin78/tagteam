@@ -4,7 +4,12 @@
 Options: `route.py --help`. Launch kinds (session, subagent, run) and what each host does with them: skill
 `cycle`, hosts.md. Grading and routing rules: docs/design.md, section 7.
 
-A review needs the author's grade (--grade, or --author-model with --author-effort); on --host agy it is at least A.
+Grades come from grading.py over models.json `grading` (a grade picks its cheapest qualifying cell; never a higher grade,
+a higher effort, xhigh or max by itself). A review needs the author's grade (--grade, or --author-model with --author-effort,
+whose cell grade is then the base); on --host agy it is at least A. Raises are explicit: --grade above the role's grade (a
+review: the author's) or --raise-effort; each is stated in the notice and tagged raised: in the reason, and ask_user is true
+only when a raise reaches S or xhigh/max. When a vendor has no qualifying cell the route goes to another vendor at the same
+grade, else fails.
 An orchestrator in models.json "orchestrators" (agy's built-in model) is compared as its `compare_as` pair and takes no
 effort. Tasks (models.local.json "tasks") layer a per-task preference over the role's rules.
 
@@ -30,10 +35,12 @@ except ImportError:
     tomllib = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import grading  # noqa: E402  (same folder)
 import state  # noqa: E402  (same folder)
 
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
-GRADES = {"C": 0, "B": 1, "A": 2, "S": 3}
+GRADES = {g: grading.rank(g) for g in grading.GRADE_ORDER}  # D 0 .. S 4
+RAISE_ASK_EFFORTS = ("xhigh", "max")  # an effort raise to one of these asks the user first, like a grade raise to S
 ROLES = ["design", "implement", "review", "read", "translate"]
 # Roles that go to the host vendor's models: another vendor only through exhaustion, a task or a role pin with `hosts`.
 PINNED_ROLES = ("design", "implement", "read")
@@ -46,7 +53,7 @@ INFER_FREE = ("google",)
 # optional `min_plan` (free|pro|ultra, default free) is the lowest plan that offers it.
 PLAN_LEVELS = {"none": 0, "free": 1, "pro": 2, "ultra": 3}
 PLAN_ALIASES = {"max": "ultra"}
-PRO_GRADE = "A"  # a model that reaches this grade at some effort is Pro-class
+PRO_GRADE = "B"  # a model that reaches this grade at some effort is Pro-class (google: every model but the bottom one)
 AVAILABLE_MAX_AGE = 3  # days: the daily job rewrites `available`; a list checked longer ago (a few missed days) or undated is unknown
 HOSTS = ["claude-desktop", "claude", "codex", "agy"]
 
@@ -152,10 +159,6 @@ def read_bench(cdir):
     except (OSError, ValueError, AttributeError):
         return {}
     return {k: v for k, v in models.items() if isinstance(v, list)} if isinstance(models, dict) else {}
-
-
-def num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
 def model_efforts(model):
@@ -293,10 +296,18 @@ class Router:
 
     def bench(self, mid, metric, effort):
         """Artificial Analysis value at exactly this effort, else None (other efforts would skew comparisons)."""
-        for b in self.bench_data.get(mid) or []:
-            if isinstance(b, dict) and b.get("source") == "artificial_analysis" and b.get("metric") == metric                     and b.get("effort") == effort and num(b.get("value")) is not None:
-                return b["value"]
-        return None
+        return grading.aa_value(self.bench_data.get(mid), metric, effort)
+
+    def values(self, mid, effort):
+        """(index, cost_per_task) of a cell, None where the bench has no value."""
+        return grading.cell_values(self.bench_data, mid, effort)
+
+    def cell_grade(self, mid, effort):
+        """The cell's own grade (grading.cell_grade): from the bench index, else the committed models.json grade. May be None."""
+        return grading.cell_grade(self.m, mid, effort, self.values(mid, effort)[0])
+
+    def eligible(self, mid, effort, grade, any_effort=False):
+        return grading.eligible(self.m, mid, effort, grade, self.values(mid, effort)[0], any_effort)
 
     def pro_ids(self, vendor):
         """CLI ids that only a paid plan offers, from models.json: the vendor's built-in orchestrator ids and every effort of a
@@ -385,17 +396,17 @@ class Router:
             model=model_cli_id(mid, model), effort=effort) in ids
 
     def model_effort(self, mid, spec, grade):
-        """Effort for a user-pinned model: the user effort (clamped), else its lowest effort at the grade within the vendor's
-        max_effort (its highest allowed effort when none reaches the grade)."""
+        """Effort for a user-pinned model: the user effort (clamped), else its lowest effort that qualifies for the grade among
+        grading.efforts within the vendor's max_effort, else its lowest effort whose own grade is higher, else its highest
+        allowed effort. Never xhigh or max unless the user named it."""
         model = self.m["models"][mid]
         if spec.get("user_effort"):
             return clamp_effort(model, spec["user_effort"])
-        efforts = [e for e in model_efforts(model) if not self.too_high(model, e)] or model_efforts(model)[:1]
-        for ok in (lambda g: g == grade, lambda g: GRADES[g] > GRADES[grade]):
-            hit = [e for e in efforts if ok(model["grades"][e])]
-            if hit:
-                return hit[0], False
-        return efforts[-1], False
+        allowed = (self.m.get("grading") or {}).get("efforts", grading.DEFAULT_EFFORTS)
+        efforts = [e for e in model_efforts(model) if not self.too_high(model, e) and e in allowed] or model_efforts(model)[:1]
+        hit = [e for e in efforts if self.eligible(mid, e, grade)] or \
+            [e for e in efforts if GRADES.get(self.cell_grade(mid, e), -1) > GRADES[grade]]
+        return (hit or efforts[-1:])[0], False
 
     def spec(self, role, grade, task=None, host=None):
         spec = dict(self.m["roles"][role])
@@ -484,48 +495,23 @@ class Router:
                 continue
             for effort in model_efforts(m):
                 if not self.too_high(m, effort, allow) and self.usable(mid, effort):
-                    yield mid, effort, m["grades"][effort]
+                    yield mid, effort, self.cell_grade(mid, effort)
 
-    def pick_grade(self, role, spec, vendor, grade, cap=(None, None), native=False, standin=False, bar=None):
-        """Best (model, effort, clamped) of this vendor whose grades[effort] is the role grade, or None.
+    def pick_grade(self, role, spec, vendor, grade, standin=False, bar=None):
+        """The (model, effort, clamped) this vendor's grade picks (grading.pick), or None. Never a cell of another grade only.
 
         Normal: the vendor's models that are not fallback_only. standin=True (the vendor's pool is exhausted): only
         fallback_only models that run through this vendor's CLI or are made by it. Always skipped: a model whose pool is
-        exhausted and one made by `bar` (the author's maker, for independence).
-
-        Tiers: 0 cost known and within caps[grade] -> highest index; 1 no cost, index known -> highest index;
-        2 cost above the cap -> lowest cost; 3 nothing known -> defaults[vendor][grade], else the first candidate
-        (models.json order, lowest effort). A later tier is used only when the earlier ones are empty.
+        exhausted and one made by `bar` (the author's maker, for independence). A user effort restricts the cells to that
+        effort (and lifts the grading.efforts restriction). Cells without bench values are ordered by defaults[vendor][grade]
+        (the stand-in's own vendor's ladder after it), then models.json order.
         """
         want = spec.get("user_effort")
-        cands = [(mid, effort) for mid, effort, g in self.cells(vendor, standin, bar, want)
-                 if g == grade and (not want or effort == want)]
-        if native and cap[0] in self.m["models"]:
-            within = [c for c in cands if not self.over_cap(c[0], c[1], *cap)]
-            cands = within or cands
-        if not cands:
-            return None
-        limit = (self.m.get("grading") or {}).get("caps", {}).get(grade)
-        tiers = ([], [], [])
-        for c in cands:
-            idx, cost = self.bench(c[0], "index", c[1]), self.bench(c[0], "cost_per_task", c[1])
-            order = self.order[c[0]]
-            if cost is not None and limit is not None and cost <= limit:
-                tiers[0].append(((idx is None, -(idx or 0), cost, order), c))
-            elif cost is None and idx is not None:
-                tiers[1].append(((-idx, order), c))
-            elif cost is not None and limit is not None:
-                tiers[2].append(((cost, -(idx or 0), order), c))
-        for tier in tiers:
-            if tier:
-                return min(tier, key=lambda t: t[0])[1] + (False,)
+        cands = [(mid, effort) for mid, effort, _ in self.cells(vendor, standin, bar, want) if not want or effort == want]
         owners = [vendor] + ([self.m["models"][c[0]]["vendor"] for c in cands] if standin else [])
-        wanted = [e for o in dict.fromkeys(owners) for e in (((self.m.get("defaults") or {}).get(o) or {}).get(grade) or [])]
-        for entry in wanted:
-            mid, _, effort = entry.rpartition(":")
-            if (mid, effort) in cands:
-                return mid, effort, False
-        return cands[0] + (False,)  # nothing scored: every candidate is tier 3, in models.json order
+        hint = [c for o in dict.fromkeys(owners) for c in grading.ladder(self.m, o, grade)]
+        hit = grading.pick(self.m, cands, grade, {c: self.values(*c) for c in cands}, hint, any_effort=bool(want))
+        return hit + (False,) if hit else None
 
     def over_cap(self, mid, effort, orch_model, orch_effort):
         """True when a native Claude session cannot take this model or effort.
@@ -583,24 +569,8 @@ class Router:
         launch = self.make_launch(role, mid, effort, host, cap, [])
         return launch["kind"] == "run" and not cli_present(vendor, self.m["vendors"][vendor])
 
-    def stronger(self, mid, effort, orch_model, orch_effort):
-        """(ask_user, reason): does the pick outrank (or cost more than) the orchestrator? None = unknown."""
-        om = self.m["models"].get(orch_model)
-        if not om or orch_effort not in EFFORTS:
-            return None, "orchestrator model or effort unknown"
-        model = self.m["models"][mid]
-        if model["vendor"] == om["vendor"] and self.order[mid] < self.order[orch_model]:
-            return True, "listed before the orchestrator's model (stronger)"
-        mine, theirs = model["grades"].get(effort), om["grades"].get(orch_effort)
-        if mine and theirs and GRADES[mine] > GRADES[theirs]:
-            return True, "grade %s is above the orchestrator's %s" % (mine, theirs)
-        cost, orch_cost = self.bench(mid, "cost_per_task", effort), self.bench(orch_model, "cost_per_task", orch_effort)
-        if cost is not None and orch_cost is not None and cost > orch_cost:
-            return True, "costs more per task than the orchestrator (bench)"
-        return False, "not stronger or costlier than the orchestrator"
-
     def orchestrator(self, host, model, effort):
-        """(model, effort, note): the pair the caps and ask_user compare with.
+        """(model, effort, note): the pair the native session cap compares with.
 
         A model in "orchestrators" is compared as its compare_as pair and takes no effort. CLAUDE_EFFORT stands in
         for a missing effort on Claude hosts only: an agy started from Claude inherits the variable."""
@@ -616,11 +586,20 @@ class Router:
             effort = os.environ.get("CLAUDE_EFFORT")
         return model, effort, None
 
-    def route(self, role, host, author=None, grade=None, orch_model=None, orch_effort=None, task=None, task_name=None):
+    def route(self, role, host, author=None, grade=None, orch_model=None, orch_effort=None, task=None, task_name=None,
+              base=None, raise_effort=False):
+        """base: the grade a review starts from (the author's cell grade); other roles start from their configured grade (the
+        role, its models.local.json pin or the task). A requested grade above the base and --raise-effort are raises: stated
+        in the notice, tagged raised: in the reason, and asked first (ask_user) when they reach S or xhigh/max."""
         if role != "review":
             author = None  # the author's vendor is excluded only from a review; other roles keep the host order
+            base = self.spec(role, None, task, host)["grade"]
+        base = base or grade
         orch_model, orch_effort, assumed = self.orchestrator(host, orch_model, orch_effort)
+        self.raise_effort = raise_effort
         result, code = self.route_task(role, host, author, grade, orch_model, orch_effort, task, task_name)
+        if code == 0:
+            self.raised(result, base, grade)
         if assumed:
             result["notice"] += " " + assumed
         skipped = self.role_pin(role, host)[1]
@@ -639,6 +618,23 @@ class Router:
                 result["notice"] += " Not the host vendor (%s): %s." % (hv, cause)
         result.pop("off_cause", None)
         return result, code
+
+    @staticmethod
+    def raised(result, base, grade):
+        """Add the grade raise (requested grade above the base) to notice and reason, and set ask_user."""
+        asks = []
+        if grade and base and GRADES[grade] > GRADES[base]:
+            result["reason"].append("raised:grade:%s->%s" % (base, grade))
+            result["notice"] += " Grade raised from %s to %s (requested)." % (base, grade)
+            if grade == "S":
+                asks.append("grade raised from %s to S" % base)
+        up = next((r for r in result["reason"] if r.startswith("raised:effort:")), None)
+        if up and up.rpartition("->")[2] in RAISE_ASK_EFFORTS:
+            asks.append("effort raised to %s" % up.rpartition("->")[2])
+        result["ask_user"] = bool(asks)
+        result["ask_reason"] = "; ".join(asks) if asks else "no raise to S or xhigh/max"
+        if asks:
+            result["notice"] += " Ask the user before launching (reason and rough cost in one line): %s." % "; ".join(asks)
 
     def host_vendor(self, host):
         """The first vendor of models.json hosts.<host>: the vendor whose models design, implement and read default to."""
@@ -734,10 +730,10 @@ class Router:
             effort = self.model_effort(mid, spec, grade)[0]
             if not self.usable(mid, effort):
                 return "unavailable:" + mid
-            if self.review_floor(role, host) and GRADES[self.m["models"][mid]["grades"][effort]] < GRADES["A"]:
+            if self.review_floor(role, host) and GRADES.get(self.cell_grade(mid, effort), -1) < GRADES["A"]:
                 return "agy_review_floor_A"
         else:
-            hit = self.pick_grade(role, spec, vendor, grade, cap, False, False, author)
+            hit = self.pick_grade(role, spec, vendor, grade, False, author)
             if hit is None:
                 return "unavailable:" + vendor
             mid, effort = hit[0], hit[1]
@@ -760,7 +756,7 @@ class Router:
         if um:
             vendor = self.m["models"][um]["vendor"]
             effort, clamped = self.model_effort(um, spec, grade)
-            pinned = (self.m["models"][um].get("grades") or {}).get(effort)
+            pinned = self.cell_grade(um, effort)
             if not self.usable(um, effort):
                 reason.append("override_unusable")
                 if self.plan_below(um):
@@ -769,9 +765,9 @@ class Router:
                 reason.append("override_exhausted")
             elif role == "review" and model_maker(self.m["models"][um]) == author:
                 reason.append("override_same_vendor_as_author")
-            elif floor and GRADES[pinned] < GRADES["A"]:  # a pinned effort can land below the floor
+            elif floor and GRADES.get(pinned, -1) < GRADES["A"]:  # a pinned effort can land below the floor
                 reason.append("override_below_floor")
-                notes.append("user-pinned reviewer is grade %s, below the agy review floor A, substituted" % pinned)
+                notes.append("user-pinned reviewer is grade %s, below the agy review floor A, substituted" % (pinned or "none"))
             elif self.cli_missing(role, um, effort, host, cap):
                 reason.append("cli_missing:" + vendor)
             else:
@@ -780,7 +776,7 @@ class Router:
                 reason.append("user_override")
                 if role == "review" and pinned != grade:
                     reason.append("override_grade_mismatch")
-                    notes.append("user-pinned reviewer is grade %s, the author's grade is %s" % (pinned, grade))
+                    notes.append("user-pinned reviewer is grade %s, the author's grade is %s" % (pinned or "none", grade))
         if choice is None:
             order = self.vendor_order(spec, host, author, reason, role)
             expected = order[0] if order else None
@@ -797,7 +793,7 @@ class Router:
                     reason.append("exhausted_skip:" + v)
                     until = parse_ts(self.exh[v]["until"]).strftime("%H:%M")
                     # the vendor's pool is exhausted: first a same-grade fallback_only model (another pool), else the next vendor
-                    choice = self.pick_grade(role, spec, v, grade, cap, False, True, author)
+                    choice = self.pick_grade(role, spec, v, grade, True, author)
                     if choice and self.cli_missing(role, choice[0], choice[1], host, cap):
                         sub = self.m["models"][choice[0]]["vendor"]
                         reason.append("cli_missing:" + sub)
@@ -816,8 +812,7 @@ class Router:
                     reason.append("cli_missing:" + v)
                     notes.append("%s CLI missing, substituted" % v)
                     continue
-                choice = self.pick_grade(role, spec, v, grade, cap, cfg["host"] == "claude" and host == "claude-desktop", False,
-                                         author)
+                choice = self.pick_grade(role, spec, v, grade, False, author)
                 if choice and self.cli_missing(role, choice[0], choice[1], host, cap):
                     if v == hv:
                         hv_skip = "cli"
@@ -832,8 +827,9 @@ class Router:
             if choice is None:
                 incomplete = role == "review"
                 return {"status": "incomplete" if incomplete else "none", "role": role, "host": host, "reason": reason,
-                        "notice": "%s: %s." % (role, "no independent reviewer available, review incomplete"
-                                               if incomplete else "no usable model found")}, 3 if incomplete else 4
+                        "notice": "%s: %s." % (role, "no independent reviewer available at grade %s, review incomplete" % grade
+                                               if incomplete else "no usable model found at grade %s (never a higher grade "
+                                               "by itself)" % grade)}, 3 if incomplete else 4
             if not any(r.startswith("substituted") for r in reason):
                 reason.insert(0, "default")
             if slot == spec.get("user_vendor") and slot != hv:
@@ -851,7 +847,18 @@ class Router:
         vendor = model["vendor"]
         if clamped:
             reason.append("effort_clamped")
-        grade = model["grades"][effort]
+        if getattr(self, "raise_effort", False):
+            up = [e for e in model_efforts(model) if EFFORTS.index(e) > EFFORTS.index(effort) and not self.too_high(model, e)]
+            if not up or not self.usable(mid, up[0]):
+                why = "no higher effort within max_effort" if not up else "%s %s is not usable" % (mid, up[0])
+                return {"status": "none", "role": role, "host": host, "reason": reason + ["raise_effort_impossible"],
+                        "notice": "%s: cannot raise the effort of %s above %s (%s)." % (role, mid, effort, why)}, 4
+            reason.append("raised:effort:%s->%s" % (effort, up[0]))
+            notes.append("effort raised from %s to %s (requested)" % (effort, up[0]))
+            effort = up[0]
+        cell = self.cell_grade(mid, effort)
+        if choice[0] == um and "user_override" in reason:
+            grade = cell or grade  # a user pin reports the grade of the pinned pair
         known = any(self.bench(mid, metric, effort) is not None for metric in ("index", "cost_per_task"))
         reason.append("bench:local" if known else "bench:none")
         launch = self.make_launch(role, mid, effort, host, cap, reason)
@@ -861,8 +868,6 @@ class Router:
                 extra = " Check orchestrator cap."
         elif "native_model_cap" in reason:
             extra = " Orchestrator cap exceeded, launching via run.py."
-        ask, ask_reason = (False, "not a design role") if role != "design" else \
-            self.stronger(mid, effort, orch_model, orch_effort)
         via = {"session": "session", "subagent": "subagent " + str(launch.get("agent")), "run": "run.py"}[launch["kind"]]
         notice = "%s -> %s (%s, %s, grade %s) via %s, host=%s." % (role, mid, effort, vendor, grade, via, host)
         if role == "review":
@@ -870,13 +875,9 @@ class Router:
         for n in notes:
             notice += " " + n + "."
         notice += extra
-        if ask:
-            notice += " Ask the user before launching: %s." % ask_reason
-        elif ask is None:
-            notice += " Pass --orchestrator-model/--orchestrator-effort so the router can compare."
         return {"status": "ok", "role": role, "host": host, "model": mid, "effort": effort, "vendor": vendor,
-                "grade": grade, "maker": model_maker(model), "pool": model_pool(model), "launch": launch,
-                "ask_user": ask, "ask_reason": ask_reason, "reason": reason, "notice": notice, "off_cause": chooser}, 0
+                "grade": grade, "cell_grade": cell, "maker": model_maker(model), "pool": model_pool(model), "launch": launch,
+                "ask_user": False, "ask_reason": "", "reason": reason, "notice": notice, "off_cause": chooser}, 0
 
 
 def mark(args, models, path):
@@ -902,7 +903,10 @@ def main(argv=None):
     ap.add_argument("--author-vendor", help="the author's maker (the company that built the model)")
     ap.add_argument("--author-model")
     ap.add_argument("--author-effort", choices=EFFORTS)
-    ap.add_argument("--grade", choices=list(GRADES))
+    ap.add_argument("--grade", choices=list(grading.GRADE_ORDER),
+                    help="the grade to route at; above the role's grade (a review: the author's) it is a raise")
+    ap.add_argument("--raise-effort", action="store_true",
+                    help="after a failure: the picked cell's model at its next effort (up to the vendor's max_effort)")
     ap.add_argument("--orchestrator-model")
     ap.add_argument("--orchestrator-effort", choices=EFFORTS)
     ap.add_argument("--json", action="store_true")
@@ -941,10 +945,14 @@ def main(argv=None):
             if author and author not in (model_maker(amodel), amodel["vendor"]):
                 raise ConfigError("--author-vendor %s does not match --author-model %s" % (author, args.author_model))
             author = model_maker(amodel)  # independence is by maker: an agy-run Claude is a Claude author
-            if not grade and args.author_effort:
-                if args.author_effort not in amodel["grades"]:
-                    raise ConfigError("%s has no effort %s" % (args.author_model, args.author_effort))
-                grade = amodel["grades"][args.author_effort]
+            if args.author_effort and args.author_effort not in amodel["grades"]:
+                raise ConfigError("%s has no effort %s" % (args.author_model, args.author_effort))
+        router = Router(models, local, read_exhausted(exhausted_path()), read_bench(cdir))
+        base = None
+        if args.author_model and args.author_effort:
+            # the author's own cell grade; a cell below every grade is reviewed at D (the lowest)
+            base = router.cell_grade(args.author_model, args.author_effort) or "D"
+            grade = grade or base
         if role == "review":
             if not author:
                 ap.error("--author-vendor is required with --role review")
@@ -952,9 +960,9 @@ def main(argv=None):
                 raise ConfigError("--role review needs the author's grade: --grade, or --author-model with --author-effort")
         if author and author not in models["vendors"]:
             raise ConfigError("unknown vendor: %s" % author)
-        router = Router(models, local, read_exhausted(exhausted_path()), read_bench(cdir))
         result, code = router.route(role, args.host or default_host(), author, grade,
-                                    args.orchestrator_model, args.orchestrator_effort, task, args.task)
+                                    args.orchestrator_model, args.orchestrator_effort, task, args.task,
+                                    base if role == "review" else None, args.raise_effort)
     except (ConfigError, KeyError, ValueError, state.StateError) as exc:
         sys.stderr.write("route.py: %s: %s\n" % (type(exc).__name__, exc))
         return 2

@@ -98,12 +98,21 @@ def efforts_of(model):
     return sorted(keys, key=lambda e: EFFORTS.index(e) if e in EFFORTS else len(EFFORTS))
 
 
-def grade_for(index, floors):
-    """Grade of an AA index value under grading.floors (S, A, B; below B is C)."""
-    for g in ("S", "A", "B"):
-        if index >= floors[g]:
-            return g
-    return "C"
+def grading_module():
+    """grading.py beside this script, imported only where grades are computed (a project's own collector). The daily job's
+    copy in ~/.tagteam/bin/ has no grading.py beside it and never computes grades, so the module must not import it at load."""
+    import grading  # noqa: E402  (same folder as the project's collector)
+    return grading
+
+
+def new_model_grades(models, vendor, aa):
+    """{effort: grade} of a model not yet registered, from its AA index per effort (grading.py rules). Its place in models.json
+    is unknown: it is graded as its vendor's strongest model (listed first, not the bottom model), so only the floors and the
+    per-vendor effort rules apply. A cell below every grade is None."""
+    grading = grading_module()
+    probe = "\x00new"
+    trial = dict(models, models=dict([(probe, {"vendor": vendor, "grades": {}})] + list(models["models"].items())))
+    return {e: grading.cell_grade(trial, probe, e, aa[e]["index"]) for e in sorted(aa, key=EFFORTS.index)}
 
 
 # A model id a CLI may list: a letter or digit first, then letters, digits and . _ : @ / -. A blank or otherwise malformed
@@ -337,23 +346,32 @@ def compare(vendor, listing, models, local):
 
 
 def grade_changes(models, stored):
-    """grade_changed: index in bench.local.json ("models" mapping) puts a registered (model, effort)
-    into another grade than models.json grades says. No bench file = no changes."""
-    if not stored:
+    """grade_changed: the AA index in bench.local.json ("models" mapping) gives a registered (model, effort) another cell
+    grade (grading.cell_grade: the highest grade it qualifies for, None below every grade) than models.json grades says.
+    pick_changed: the cell a vendor's grade picks from the bench (grading.bench_picks) is not the first entry of
+    defaults[vendor][grade]; the change carries the whole new ladder. No bench file or no grading block = no changes."""
+    if not stored or not (models.get("grading") or {}).get("floors"):
         return []
-    floors = (models.get("grading") or {}).get("floors")
-    if not floors:
-        return []
+    grading = grading_module()
+    stored = {k: v for k, v in stored.items() if isinstance(v, list)}
     changes = []
     for mid, m in models["models"].items():
         for effort in efforts_of(m):
-            for b in stored.get(mid) or []:
-                if isinstance(b, dict) and b.get("source") == "artificial_analysis" and b.get("metric") == "index"                         and b.get("effort") == effort and aa_num(b.get("value")) is not None:
-                    new = grade_for(b["value"], floors)
-                    if new != m["grades"][effort]:
-                        changes.append({"kind": "grade_changed", "vendor": m["vendor"], "model": mid, "effort": effort,
-                                        "old": m["grades"][effort], "new": new, "index": b["value"]})
-                    break
+            index = grading.cell_values(stored, mid, effort)[0]
+            if index is None:
+                continue
+            new = grading.cell_grade(models, mid, effort, index)
+            if new != m["grades"][effort]:
+                changes.append({"kind": "grade_changed", "vendor": m["vendor"], "model": mid, "effort": effort,
+                                "old": m["grades"][effort], "new": new, "index": index})
+    picks = grading.bench_picks(models, stored)
+    for vendor in sorted(models["vendors"]):
+        for grade in grading.GRADE_ORDER:
+            old = (((models.get("defaults") or {}).get(vendor) or {}).get(grade) or [None])[0]
+            new = (picks.get(vendor) or {}).get(grade)
+            if new != old:
+                changes.append({"kind": "pick_changed", "vendor": vendor, "grade": grade, "old": old, "new": new,
+                                "ladder": ["%s:%s" % c for c in grading.bench_ladder(models, stored, vendor, grade)]})
     return changes
 
 
@@ -475,7 +493,6 @@ def compare_bench(vendor, entries, models, version, now, stored=None):
                                     "metric": metric, "new": new, "index_version": version})
     known |= {u.replace(".", "-") for u in (models.get("unregistered") or {}).get(vendor) or {}}
     cutoff = (now - timedelta(days=models.get("aa_new_model_days", 120))).strftime("%Y-%m-%d")
-    floors = (models.get("grading") or {}).get("floors") or {"S": 57.85, "A": 49.05, "B": 32.5}
     groups = {}
     for e in mine:
         if e["base"] not in known:
@@ -488,7 +505,7 @@ def compare_bench(vendor, entries, models, version, now, stored=None):
             changes.append({"kind": "new_model", "vendor": vendor, "id": base, "label": label,
                             "efforts": sorted(aa, key=EFFORTS.index), "source": "artificial_analysis",
                             "aa": aa, "release_date": release,
-                            "grades": {e: grade_for(aa[e]["index"], floors) for e in sorted(aa, key=EFFORTS.index)}})
+                            "grades": new_model_grades(models, vendor, aa)})
     return changes
 
 
@@ -1190,7 +1207,7 @@ def main(argv):
             changes += compare_bench(vendor, entries, models, bench["index_version"], now, stored)
         changes = merge_new_models(changes)
     changes = [c for c in changes if c["kind"] not in AVAILABILITY_KINDS]  # written by the daily job, never proposed
-    changes.sort(key=lambda c: (c["kind"], c["vendor"], c.get("model") or c.get("id"),
+    changes.sort(key=lambda c: (c["kind"], c["vendor"], c.get("model") or c.get("id") or c.get("grade") or "",
                                 c.get("metric") or "", c.get("effort") or ""))
     write_json(proposal, {"schema": 1, "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                           "project": project.replace("\\", "/"), "cli": cli, "available": avail,
