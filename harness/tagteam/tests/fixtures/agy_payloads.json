@@ -141,7 +141,7 @@
       "cwd": "<workspace>",
       "hookEventName": "PreToolUse",
       "lastUserInput": "create g8_ran",
-      "modelName": "gemini-pro-orchestrator-g1-pro",
+      "modelName": "gemini-pro-orchestrator-argon",
       "toolCall": {
         "args": {"plan": "1. touch g8_ran"},
         "id": "call_3",

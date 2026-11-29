@@ -254,7 +254,8 @@ class RouteTest(RouteBase):
 
     def test_google_is_not_inferred_free_with_a_pro_model_or_orchestrator_id(self):
         for ids in (["gemini-3.8-flash-high", "gemini-4-argon-high"], ["gemini-3.8-flash-high", "gemini-4-hydrogen-low"],
-                    ["gemini-3.8-flash-high", "gemini-pro-orchestrator-neon"], ["gemini-3.8-flash-high", "gemini-pro-orchestrator-g1-pro"]):
+                    ["gemini-3.8-flash-high", "gemini-pro-orchestrator-neon"], ["gemini-3.8-flash-high", "gemini-pro-orchestrator-argon"],
+                    ["gemini-3.8-flash-high", "gemini-pro-orchestrator"]):
             with self.subTest(ids):
                 r = self.agy_read({"available": {"google": {"ids": ids}}})
                 self.assertNotIn("plan_free_last:google", r["reason"])
@@ -630,7 +631,7 @@ class RouteTest(RouteBase):
                 self.assertNotEqual(route.model_maker(m), m["vendor"], mid)
                 self.assertNotEqual(route.model_pool(m), m["vendor"], mid)
         self.assertEqual({mid for mid, m in data["models"].items() if "min_plan" in m}, {"gemini-4-carbon"})  # the only gated model
-        self.assertEqual(data["models"]["gemini-4-carbon"]["min_plan"], "ultra")
+        self.assertEqual(data["models"]["gemini-4-carbon"]["min_plan"], "pro")  # agy 1.5.20 offers Carbon on the Pro plan
         for v, cfg in data["vendors"].items():
             self.assertTrue({"cli", "host", "model_arg", "cooldown_minutes"} <= set(cfg), v)
         self.assertEqual(set(data["hosts"]), set(route.HOSTS))
@@ -654,8 +655,9 @@ class RouteTest(RouteBase):
             mid, _, effort = o["compare_as"].rpartition(":")
             self.assertIn(effort, data["models"][mid]["grades"], oid)
             self.assertEqual(data["models"][mid]["vendor"], o["vendor"], oid)
-        for oid in ("gemini-pro-orchestrator-g1-pro", "gemini-pro-orchestrator-neon"):
+        for oid in ("gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon"):
             self.assertEqual(data["orchestrators"][oid]["compare_as"], "gemini-4-argon:high", oid)
+        self.assertEqual(data["orchestrators"]["gemini-pro-orchestrator"]["compare_as"], "gemini-4-carbon:high")
         self.assertIn("gemini-4-carbon", data["models"])
         self.assertIn("gemini-4-hydrogen", data["models"])
         self.assertEqual(list(data["models"]).index("claude-fable-5-2"), 0)
@@ -808,8 +810,10 @@ class LaunchTest(RouteBase):
 
 class AgyHostTest(RouteBase):
     """agy as the orchestrator host (design m5 5.1, 5.2 and the review grade floor)."""
-    ORCH = "gemini-pro-orchestrator-g1-pro"
+    # agy 1.5.20 lists three built-in Orchestrator ids: Argon, Neon and Carbon
+    ORCH = "gemini-pro-orchestrator-argon"
     NEON = "gemini-pro-orchestrator-neon"
+    CARBON_ORCH = "gemini-pro-orchestrator"
 
     def review(self, *extra, host="agy", env=None):
         return self.go("--role", "review", "--json", "--host", host, *extra, env=env)
@@ -980,12 +984,12 @@ class AgyHostTest(RouteBase):
         self.assertIsNone(r["ask_user"])
 
     def test_neon_is_an_orchestrator_like_the_other_built_in_one(self):
-        # agy 1.5.12 lists two built-in Orchestrator models; an interactive session offers Neon. Same handling as g1-pro.
+        # agy lists more than one built-in Orchestrator model; an interactive session offers Neon. Same handling as Argon.
         for effort in (None, "high"):
             extra = ("--orchestrator-effort", effort) if effort else ()
             code, out = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.NEON, *extra)
             if effort:
-                self.assertEqual((code, out), (2, ""))  # takes no effort, like g1-pro
+                self.assertEqual((code, out), (2, ""))  # takes no effort, like Argon
             else:
                 self.assertEqual(code, 0)
                 self.assertIn("compared as gemini-4-argon high", out["notice"])  # compare_as is used
@@ -996,6 +1000,17 @@ class AgyHostTest(RouteBase):
         self.assertIn("compared as gemini-4-hydrogen xhigh", r["notice"])  # edited per id: the two entries are independent
         r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.ORCH)[1]
         self.assertIn("compared as gemini-4-argon high", r["notice"])
+
+    def test_the_agy_1_5_20_orchestrator_ids_are_accepted_like_the_others(self):
+        for model, compared in ((self.ORCH, "gemini-4-argon high"), (self.CARBON_ORCH, "gemini-4-carbon high")):
+            with self.subTest(model):
+                code, out = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", model)
+                self.assertEqual(code, 0)
+                self.assertIn("compared as " + compared, out["notice"])
+                self.assertIsNotNone(out["ask_user"])
+                code, out = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", model,
+                                    "--orchestrator-effort", "high")
+                self.assertEqual((code, out), (2, ""))  # takes no effort, like the other built-in ones
 
     def worker_launch(self, model):
         prompt = os.path.join(self.tmp, "prompt.txt")
@@ -1008,7 +1023,7 @@ class AgyHostTest(RouteBase):
 
     def test_run_py_rejects_the_orchestrator_ids_as_a_worker_model(self):
         # the ids live in "orchestrators", not "models": a worker launch with one must fail before any CLI starts
-        for model in (self.ORCH, self.NEON):
+        for model in (self.ORCH, self.NEON, self.CARBON_ORCH):
             with self.subTest(model):
                 proc = self.worker_launch(model)
                 self.assertNotEqual(proc.returncode, 0)

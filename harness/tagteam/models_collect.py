@@ -798,9 +798,15 @@ def refresh_caches(home, items, key, timeout, force, since):
     return results, False
 
 
+def plan_removed(local, vendor):
+    """True when models.local.json plans.<vendor> is "none" (case and surrounding spaces ignored, as the router reads it)."""
+    named = (local.get("plans") or {}).get(vendor)
+    return isinstance(named, str) and named.strip().lower() == "none"
+
+
 def vendor_status(vendor, models, local, home, results, busy):
     """-> (cli status dict, cache entry or None, listing for this project or None). Reads the cache (or this run's fetch)."""
-    if (local.get("plans") or {}).get(vendor) == "none":
+    if plan_removed(local, vendor):
         return {"status": "skipped"}, None, None
     if vendor not in LISTERS:
         return {"status": "unlisted"}, None, None
@@ -838,7 +844,7 @@ def bench_status(home, results, busy, key):
 
 
 def refresh_vendors(models, local):
-    return [v for v in sorted(models["vendors"]) if v in LISTERS and (local.get("plans") or {}).get(v) != "none"]
+    return [v for v in sorted(models["vendors"]) if v in LISTERS and not plan_removed(local, v)]
 
 
 def write_bench(cdir, timeout, home, force, since):

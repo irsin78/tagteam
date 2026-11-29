@@ -1139,7 +1139,7 @@ def ensure_available(target):
         plans = data.get("plans") or {}
     except (OSError, ValueError, AttributeError):
         return
-    want = {v for v in vendors if plans.get(v) != "none"}
+    want = {v for v in vendors if not (isinstance(plans.get(v), str) and plans[v].strip().lower() == "none")}
     if not collector.is_file() or (have and want <= have):  # retry while some vendor has no list yet
         return
     ok, text = run_collector(collector, "--write-available", 30, 150)

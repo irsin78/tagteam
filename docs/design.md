@@ -236,7 +236,7 @@ give another grade.
 - Plans are an optional override, not an installer question: availability decides, and the router infers only what it can
   read. agy's list with the id of an `ultra` model means the Ultra plan, one with a Pro-class id (from `models.json`, not names in
   code) Pro, any other the free tier, so google goes last (not as the host vendor: see below). With no fresh list google is taken as free too: an unknown list must
-  not let a Pro account be routed to a model only Ultra offers (Carbon). Claude and Codex lists carry no such signal and are
+  not let a free account be routed to a model only a paid plan offers (Carbon needs Pro). Claude and Codex lists carry no such signal and are
   never inferred (no plan named means Pro). A named plan always wins.
 - agy's built-in Orchestrator model has no effort and no grade of its own. The router compares it as a stated pair
   (`compare_as` in `orchestrators`, an assumption the notice repeats), and refuses an effort given with it.

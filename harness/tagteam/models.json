@@ -66,9 +66,13 @@
       "vendor": "google", "label": "Orchestrator (Neon)", "compare_as": "gemini-4-argon:high",
       "note": "agy built-in model, the one an interactive session offers (agy 1.5.12): plans, hands execution to an internal model, takes no --effort. compare_as is an assumption from the planner label in the agy TUI, not a measurement. Never a worker model: run.py rejects it."
     },
-    "gemini-pro-orchestrator-g1-pro": {
+    "gemini-pro-orchestrator-argon": {
       "vendor": "google", "label": "Orchestrator (Argon)", "compare_as": "gemini-4-argon:high",
-      "note": "agy built-in model: plans with Argon, hands execution to an internal model, takes no --effort. compare_as is an assumption from the change log and the /model list name, not a measurement. Never a worker model: run.py rejects it."
+      "note": "agy built-in model (agy 1.5.20): plans with Argon, hands execution to an internal model, takes no --effort. compare_as is an assumption from the /model list label, not a measurement. Never a worker model: run.py rejects it."
+    },
+    "gemini-pro-orchestrator": {
+      "vendor": "google", "label": "Orchestrator (Carbon)", "compare_as": "gemini-4-carbon:high",
+      "note": "agy built-in model (agy 1.5.20): plans with Carbon, hands execution to an internal model, takes no --effort. compare_as is an assumption from the /model list label, not a measurement. Never a worker model: run.py rejects it."
     }
   },
   "models": {
@@ -100,7 +104,7 @@
       "vendor": "google", "grades": {"low": "B", "medium": "A", "high": "S", "xhigh": "S"}, "label": "Gemini 4 Neon"
     },
     "gemini-4-carbon": {
-      "vendor": "google", "grades": {"low": "A", "medium": "S", "high": "S"}, "label": "Gemini 4 Carbon", "min_plan": "ultra"
+      "vendor": "google", "grades": {"low": "A", "medium": "S", "high": "S"}, "label": "Gemini 4 Carbon", "min_plan": "pro"
     },
     "gemini-4-hydrogen": {
       "vendor": "google", "grades": {"low": "C", "medium": "B", "high": "A", "xhigh": "A"}, "label": "Gemini 4 Hydrogen"

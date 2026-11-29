@@ -136,11 +136,11 @@ shows the `@agy` models as `Claude Opus 5.5 (High)` for the `ACTUAL_MODEL` check
 1. A headless `agy -p` parent waits at most three minutes for a background command, so it cannot collect a worker
    that runs for minutes; agy as the orchestrator is therefore interactive only. [host: agy 1.5.10 headless,
    Windows and Linux, measured 2026-11-18 / re-test after an agy update]
-2. The built-in Orchestrator model plans (the agy TUI labels the planner "Neon" or "Argon"; the label is a UI text, not a
-   measurement) and hands the plan to an execution model inside the same conversation. `agy models` (1.5.12) lists two
-   ids, `gemini-pro-orchestrator-neon` "Orchestrator (Neon)" and `gemini-pro-orchestrator-g1-pro` "Orchestrator
-   (Argon)"; the interactive `/model` list offers only Neon, and a session on it runs on `neon`
-   (`agy-models.jsonl`). Pass the id of your own conversation as `--orchestrator-model`: the most recent
+2. The built-in Orchestrator model plans (the agy TUI labels the planner "Neon", "Carbon" or "Argon"; the label is a UI
+   text, not a measurement) and hands the plan to an execution model inside the same conversation. `agy models` (1.5.20)
+   lists three ids, `gemini-pro-orchestrator-neon` "Orchestrator (Neon)", `gemini-pro-orchestrator` "Orchestrator
+   (Carbon)" and `gemini-pro-orchestrator-argon` "Orchestrator (Argon)". In 1.5.12 the interactive `/model` list offered only Neon, and
+   a session on it runs on `neon` (`agy-models.jsonl`). Pass the id of your own conversation as `--orchestrator-model`: the most recent
    `.tagteam/agy-models.jsonl` line with your `cid` (the `ANTIGRAVITY_CONVERSATION_ID` of your shell) whose `model` is one
    of the `orchestrators` ids of `models.json`; the log alternates with the execution model, so the plain last line can
    name that one. Without such a line, ask `agy models` or the user.

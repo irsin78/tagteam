@@ -264,7 +264,8 @@ agy/translate/-/S/- claude-fable-5-2:high:run
 agy/translate/-/S/cap claude-fable-5-2:high:run
 """
 
-# differences from FROZEN_PRO_LIST when google is ultra (Carbon offered)
+# differences from FROZEN_PRO_LIST when Carbon is offered: a fresh list with Carbon ids (google inferred pro with the shipped
+# min_plan pro, ultra with the test's min_plan ultra; the cells are the same)
 ULTRA_DIFF_TEXT = """
 claude-desktop/translate/-/S/- gemini-4-carbon:high:run
 claude-desktop/translate/-/S/cap gemini-4-carbon:high:run
@@ -286,7 +287,8 @@ agy/translate/-/S/- gemini-4-carbon:high:run
 agy/translate/-/S/cap gemini-4-carbon:high:run
 """
 
-# differences from FROZEN_PRO_LIST when google is named max with no list (Carbon and Neon offered; Neon heads defaults.google.A and S)
+# differences from FROZEN_PRO_LIST when google is named max (or, with the shipped min_plan pro, pro) with no list (Carbon and Neon
+# offered; Neon heads defaults.google.A and S)
 ULTRA_NAMED_DIFF_TEXT = """
 claude-desktop/translate/-/S/- gemini-4-neon:high:run
 claude-desktop/translate/-/S/cap gemini-4-neon:high:run
@@ -324,8 +326,17 @@ def today():
 
 
 class PlanBase(RouteBase):
+    # True: the test's copy of models.json gives Carbon min_plan ultra, so the ultra gating keeps a model to act on (the shipped
+    # models.json has none since agy 1.5.20 offers Carbon on the Pro plan).
+    ULTRA_CARBON = False
+
+    def setUp(self):
+        super().setUp()
+        if self.ULTRA_CARBON:
+            self.models_edit(lambda d: d["models"][CARBON].update(min_plan="ultra"))
+
     def models(self):
-        with open(os.path.join(os.path.dirname(HERE), "models.json"), encoding="utf-8") as f:
+        with open(os.path.join(self.cfg, "models.json"), encoding="utf-8") as f:
             return json.load(f)
 
     def table(self, hosts=route.HOSTS):
@@ -347,12 +358,13 @@ class PlanBase(RouteBase):
 
 
 class RegistryTest(PlanBase):
-    def test_only_carbon_needs_ultra(self):
+    def test_only_carbon_is_gated_and_needs_pro(self):
         with open(os.path.join(os.path.dirname(HERE), "models.json"), encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual({mid: m["min_plan"] for mid, m in data["models"].items() if "min_plan" in m}, {CARBON: "ultra"})
-        self.assertEqual(route.min_plan(data["models"][CARBON]), "ultra")
+        self.assertEqual({mid: m["min_plan"] for mid, m in data["models"].items() if "min_plan" in m}, {CARBON: "pro"})
+        self.assertEqual(route.min_plan(data["models"][CARBON]), "pro")
         self.assertEqual(route.min_plan(data["models"]["gemini-4-hydrogen"]), "free")
+        self.assertFalse(route.Router(data, {}, {}).ultra_ids("google"))  # no shipped model needs ultra
 
     def test_plan_levels_are_ordered(self):
         lv = route.PLAN_LEVELS
@@ -360,6 +372,8 @@ class RegistryTest(PlanBase):
 
 
 class PlanNamedTest(PlanBase):
+    ULTRA_CARBON = True
+
     def router(self, local):
         return route.Router(self.models(), local, {})
 
@@ -402,6 +416,8 @@ class PlanNamedTest(PlanBase):
 
 
 class InferenceTest(PlanBase):
+    ULTRA_CARBON = True
+
     def router(self, ids, checked=None, plans=None):
         entry = {"ids": ids}
         if checked is not False:
@@ -446,7 +462,9 @@ class InferenceTest(PlanBase):
 
 
 class CarbonNeverPickedTest(PlanBase):
-    """Acceptance 1: no list or a stale list, no named plan: Carbon is not picked on any host, role or exhaustion set."""
+    """Acceptance 1: no list or a stale list, no named plan: Carbon is not picked on any host, role or exhaustion set. Carbon is
+    ultra-only in the test's copy of models.json, so a named pro plan excludes it too."""
+    ULTRA_CARBON = True
 
     def states(self):
         yield "no file content", {}
@@ -500,6 +518,8 @@ class CarbonNeverPickedTest(PlanBase):
 
 
 class AcceptanceTwoTest(PlanBase):
+    ULTRA_CARBON = True
+
     def test_a_list_with_carbon_ids_infers_ultra_and_carbon_can_be_picked(self):
         self.local({"available": {"google": {"ids": PRO_IDS + CARBON_IDS}}})
         code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
@@ -516,9 +536,77 @@ class AcceptanceTwoTest(PlanBase):
         self.assertNotEqual(r["model"], CARBON)  # the list offers no S effort of Carbon
 
 
+class CarbonOnProTest(PlanBase):
+    """The shipped models.json: Carbon needs the Pro plan (agy 1.5.20 offers it there). A named pro plan or a fresh list with
+    Carbon ids (inferred pro) makes it usable; no fresh list and no named plan is free and keeps it out."""
+
+    def router(self, local):
+        return route.Router(self.models(), local, {})
+
+    def test_named_pro_offers_carbon(self):
+        for named in ("pro", "ultra", "max"):
+            r = self.router({"plans": {"google": named}})
+            self.assertFalse(r.plan_below(CARBON), named)
+            self.assertTrue(r.usable(CARBON, "high"), named)
+        for named in ("free", "none"):
+            self.assertFalse(self.router({"plans": {"google": named}}).usable(CARBON, "high"), named)
+
+    def test_a_fresh_list_with_carbon_ids_is_pro_and_offers_carbon(self):
+        for ids in (CARBON_IDS, FLASH_IDS + ["gemini-4-carbon-high"], PRO_IDS + CARBON_IDS):
+            r = self.router({"available": {"google": {"ids": ids, "checked": today()}}})
+            self.assertEqual(r.plan("google"), "pro", ids)
+            self.assertTrue(r.usable(CARBON, "high"), ids)
+        self.local({"available": {"google": {"ids": PRO_IDS + CARBON_IDS}}})
+        code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
+        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "high"))
+        self.assertNotIn("plan_free_last:google", r["reason"])
+
+    def test_no_fresh_list_is_free_and_excludes_carbon(self):
+        for local in ({}, {"available": {"google": {"checked": "2020-01-01", "ids": PRO_IDS + CARBON_IDS}}},
+                      {"available": {"google": {"ids": PRO_IDS + CARBON_IDS}}}):
+            with self.subTest(local):
+                r = self.router(local)
+                self.assertEqual(r.plan("google"), "free")
+                self.assertTrue(r.plan_below(CARBON))
+                self.local(local, stamp=False, plan_default=False)
+                self.assertNotIn(CARBON, self.picked(self.table(("agy", "codex"))))
+
+    def test_a_plan_word_ignores_case_and_spaces(self):
+        for word, want in (("Free", "free"), (" PRO ", "pro"), ("Max", "ultra"), ("NONE", "none")):
+            self.assertEqual(self.router({"plans": {"google": word, "claude": word}}).plan("google"), want, word)
+            self.assertEqual(self.router({"plans": {"claude": word}}).plan("claude"), want, word)
+
+    def test_capitalized_free_with_a_carbon_pin_and_no_list_keeps_carbon_out(self):
+        self.local({"plans": {"google": "Free"}, "roles": {"design": {"model": CARBON, "effort": "high"}}})
+        code, r = self.go("--role", "design", "--json", "--host", "agy")
+        self.assertEqual(code, 0)
+        self.assertNotEqual(r["model"], CARBON)
+        self.assertIn("plan_below:" + CARBON, r["reason"])
+
+    def test_an_unknown_plan_word_counts_as_not_named(self):
+        r = self.router({"plans": {"google": "gold"}})
+        self.assertIsNone(r.named_plan("google"))
+        self.assertEqual(r.plan("google"), "free")  # no list: inferred free, Carbon excluded
+        self.assertFalse(r.usable(CARBON, "high"))
+        self.local({"plans": {"google": "gold"}, "roles": {"design": {"model": CARBON, "effort": "high"}}})
+        self.assertNotEqual(self.go("--role", "design", "--json", "--host", "agy")[1]["model"], CARBON)
+        r = self.router({"plans": {"google": "gold"}, "available": {"google": {"ids": PRO_IDS + CARBON_IDS, "checked": today()}}})
+        self.assertEqual(r.plan("google"), "pro")  # a fresh Carbon list: inferred pro
+        self.assertTrue(r.usable(CARBON, "high"))
+        for vendor in ("claude", "openai"):
+            self.assertEqual(self.router({"plans": {vendor: "gold"}}).plan(vendor), "pro", vendor)
+
+    def test_a_role_pin_of_carbon_is_honoured_on_pro(self):
+        self.local({"plans": {"google": "pro"}, "roles": {"design": {"model": CARBON, "effort": "high"}}})
+        code, r = self.go("--role", "design", "--json", "--host", "agy")
+        self.assertEqual((code, r["model"]), (0, CARBON))
+        self.assertIn("user_override", r["reason"])
+
+
 class TableUnchangedTest(PlanBase):
     """Acceptance 4: the route table is the pre-change router's, cell for cell (FROZEN_*), wherever the plan is known to be
-    pro (fresh Pro-class list, with or without a named pro) or ultra (named max, or a fresh list with Carbon ids)."""
+    pro (fresh Pro-class list, with or without a named pro), or Carbon is offered (named max or pro, or a fresh list with Carbon
+    ids: inferred pro with the shipped registry, ultra only under the ultra fixture, see TableUltraCarbonTest)."""
 
     @staticmethod
     def parse(text):
@@ -576,8 +664,11 @@ class TableUnchangedTest(PlanBase):
     def test_named_max_without_a_list_offers_carbon(self):
         self.check({"plans": {"google": "max"}}, self.ultra_named())
 
-    def test_fresh_list_with_carbon_is_ultra(self):
+    def test_fresh_list_with_carbon_offers_carbon(self):
         self.check({"available": {"google": {"checked": today(), "ids": PRO_IDS + CARBON_IDS}}}, self.ultra())
+
+    def test_named_pro_without_a_list_offers_carbon(self):
+        self.check({"plans": {"google": "pro"}}, self.ultra_named())
 
     def test_a_pro_class_list_shows_no_plan_reasons(self):
         """google keeps its place: no `plan_free_last` or `plan_inferred_free` for a Pro-class list."""
@@ -596,6 +687,26 @@ class TableUnchangedTest(PlanBase):
         for k in moved:
             self.assertTrue("gemini" in pro[k] or "gemini" in got[k], k)
         self.assertNotIn(CARBON, "".join(got.values()))
+
+
+
+class TableUltraCarbonTest(TableUnchangedTest):
+    """The same tables with Carbon ultra-only in the test's copy: a fresh list with Carbon ids infers ultra and gives the same
+    cells; a named pro plan without a list gives the named-max cells (Neon heads the defaults), and Carbon is never picked."""
+    ULTRA_CARBON = True
+
+    def test_fresh_list_with_carbon_offers_carbon(self):
+        r = route.Router(self.models(), {"available": {"google": {"ids": PRO_IDS + CARBON_IDS, "checked": today()}}}, {})
+        self.assertEqual(r.plan("google"), "ultra")
+        super().test_fresh_list_with_carbon_offers_carbon()
+
+    def test_named_pro_without_a_list_offers_carbon(self):
+        """Overrides the shipped-registry test: named pro is below Carbon's ultra, so Carbon stays out."""
+        self.local({"plans": {"google": "pro"}}, stamp=False, plan_default=False)
+        self.assertTrue(route.Router(self.models(), {"plans": {"google": "pro"}}, {}).plan_below(CARBON))
+        self.bench({"gemini-4-neon": [self.b("index", 59, "high"), self.b("cost_per_task", 2.0, "high")],
+                    CARBON: [self.b("index", 60, "high"), self.b("cost_per_task", 3.0, "high")]})
+        self.assertNotIn(CARBON, "".join(self.grid().values()))
 
 
 if __name__ == "__main__":

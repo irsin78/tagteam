@@ -889,7 +889,7 @@ def fill(obj, **values):
 class AgyGuardTest(GuardCase):
     """agy adapter: payloads in tests/fixtures/agy_payloads.json (_source says measured or reconstructed)."""
 
-    ORCH = "gemini-pro-orchestrator-g1-pro"
+    ORCH = "gemini-pro-orchestrator-argon"
     EXEC = "gemini-flash-worker-agy"
 
     def setUp(self):

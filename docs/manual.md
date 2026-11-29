@@ -366,8 +366,8 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
    call). Recovery if the hooks misbehave: section 1.3.
 2. Start `agy` **interactively** in the project and pick the built-in "Orchestrator" model. A headless `agy -p` cannot
    orchestrate: it waits only three minutes for a background command. The built-in Orchestrator has more than one id
-   (agy 1.5.12 lists `gemini-pro-orchestrator-neon` "Orchestrator (Neon)" and `gemini-pro-orchestrator-g1-pro`
-   "Orchestrator (Argon)"; the interactive model list offers one entry). The orchestrator passes `--host agy
+   (agy 1.5.20 lists `gemini-pro-orchestrator-neon` "Orchestrator (Neon)", `gemini-pro-orchestrator` "Orchestrator
+   (Carbon)" and `gemini-pro-orchestrator-argon` "Orchestrator (Argon)"; in 1.5.12 the interactive model list offered one entry). The orchestrator passes `--host agy
    --orchestrator-model <the id of its own conversation>` to the router, for example `gemini-pro-orchestrator-neon`.
    It takes it from `<state folder>/agy-models.jsonl`: the most recent line with its conversation id (`cid`, the
    `ANTIGRAVITY_CONVERSATION_ID` of its shell) whose `model` is one of the `orchestrators` ids of `models.json`. The log also
@@ -451,9 +451,9 @@ model.
 **agy host.** `--host agy` returns `launch.kind` `run` for every role. A review there is raised to at least grade A when the
 author's grade is lower (`agy_review_floor_A` in `reason`, and the notice says "review grade raised from C to A"), because the
 execution half of agy's Orchestrator model may be a weaker model; a pinned reviewer or task preference below A is replaced
-(`override_below_floor`). `--orchestrator-model gemini-pro-orchestrator-neon` (or `-g1-pro`) names a model of the
+(`override_below_floor`). `--orchestrator-model gemini-pro-orchestrator-neon` (or another built-in id: `-argon`, `gemini-pro-orchestrator`) names a model of the
 `orchestrators` block of `models.json`: the router compares it as that entry's `compare_as` model and effort, appends `Orchestrator compared as
-gemini-4-argon high (assumed, not measured).` to the notice, and takes no `--orchestrator-effort` (exit 2). `run.py` refuses
+gemini-4-argon high (assumed, not measured).` (for Neon) to the notice, and takes no `--orchestrator-effort` (exit 2). `run.py` refuses
 that id (`not registered`): it can orchestrate, not be launched. On Claude hosts a missing `--orchestrator-effort` falls back
 to `CLAUDE_EFFORT`; on other hosts it does not, since an agy started from Claude inherits that variable, and `ask_user` stays
 `null` when there is nothing to compare with.
@@ -466,7 +466,7 @@ to `CLAUDE_EFFORT`; on other hosts it does not, since an agy started from Claude
 | `pool` | the quota the model draws on; default: the `vendor`. The key in `exhausted.json` |
 | `cli_id` | the name the vendor's CLI knows the model by; default: the id. `run.py` passes it, with the effort, through the vendor's `model_arg` |
 | `fallback_only` | `true`: the router never picks it in the normal way, only as a stand-in (below) |
-| `min_plan` | `free`, `pro` or `ultra` (default `free`): the lowest plan of the vendor that offers the model (section 5.2). `gemini-4-carbon` is `ultra`: it appears in agy's list on the Google Ultra plan only |
+| `min_plan` | `free`, `pro` or `ultra` (default `free`): the lowest plan of the vendor that offers the model (section 5.2). `gemini-4-carbon` is `pro`: agy (1.5.20) lists it on the Google Pro plan, not on the free tier |
 
 agy has **two quotas**: one for Google's models and one for other companies' models. The two Claude models agy serves from another
 company are registered as `claude-opus-5-5@agy` and `claude-sonnet-5-5@agy` (`vendor` google, `maker` claude, `pool`
@@ -524,7 +524,7 @@ to the next vendor as before.
 
 | Key | Effect |
 |---|---|
-| `plans.<vendor>` | optional. The levels are `none` < `free` < `pro` < `ultra`; `max` reads as `ultra`, so an older file keeps working. `none` removes the vendor; `free` moves it last in the default order (not the host vendor for `design`, `implement` and `read`); a model whose `min_plan` is above the vendor's plan is never routed. A vendor with no entry: claude and openai count as `pro`, google is inferred (below). An entry always wins over the inference. Whether the CLI lists a model is judged separately, through `available` (no fresh list: assumed to offer everything) |
+| `plans.<vendor>` | optional. The levels are `none` < `free` < `pro` < `ultra` (case ignored); `max` reads as `ultra`, so an older file keeps working. An unknown word counts as no entry. `none` removes the vendor; `free` moves it last in the default order (not the host vendor for `design`, `implement` and `read`); a model whose `min_plan` is above the vendor's plan is never routed. A vendor with no entry: claude and openai count as `pro`, google is inferred (below). An entry always wins over the inference. Whether the CLI lists a model is judged separately, through `available` (no fresh list: assumed to offer everything) |
 | `models.<id>.enabled` | `false` hides a model; `true` skips the `available` check for it |
 | `available.<vendor>.ids` | ids the vendor CLI really offers (`checked` records the date); written by `--write-available` |
 | `roles.<role>` | `model`, `effort`, `vendor`, `grade` to pin for a role; optional `hosts` (list of host names) limits the whole entry to those hosts. Session start shows each pin as `TAGTEAM: pin <role> - <model or vendor> [<effort>] [grade <grade>] (hosts: <list, all or none>)` (an entry with only effort or grade prints `effort <e>` / `grade <g>`) |
@@ -557,7 +557,7 @@ fresh `available` list (from `agy models`): an id of a `min_plan: ultra` model m
 `pro`, otherwise (an empty list included) `free`. Pro-class is read from `models.json`: the built-in orchestrator ids
 (`orchestrators`) and every effort of a model that reaches grade A at some effort. With no fresh list (missing, or `checked` older
 than 14 days, in the future or unreadable) nothing can be inferred and google counts as `free`: models that need `pro` or `ultra`
-(Carbon) drop out, and google moves last in the default order (on `--host agy` it stays first for `design`, `implement`
+(Carbon, `pro`) drop out, and google moves last in the default order (on `--host agy` it stays first for `design`, `implement`
 and `read`). The route's `reason` gets `plan_free_last:google` (not in that host-first case), with
 `plan_inferred_free:google` when it is the inference (also in the host-first case), and `available_stale:<vendor>` for a stale list. A list that is
 missing or stale still counts as offering everything to a vendor whose plan is named or is `pro`. Keeping the list fresh is the

@@ -335,12 +335,15 @@ class Router:
                 for e in model_efforts(model)}
 
     def named_plan(self, vendor):
-        """The plan models.local.json names for this vendor (max -> ultra; an unknown word counts as pro), else None."""
+        """The plan models.local.json names for this vendor (case and surrounding spaces ignored; max -> ultra), else None. An
+        unknown word counts as not named, so the vendor keeps its unnamed plan (inferred for google, pro for the others): a typo
+        must not unlock a model a lower plan does not offer."""
         named = (self.local.get("plans") or {}).get(vendor)
         if not named or not isinstance(named, str):
             return None
+        named = named.strip().lower()
         named = PLAN_ALIASES.get(named, named)
-        return named if named in PLAN_LEVELS else "pro"
+        return named if named in PLAN_LEVELS else None
 
     def inferred_plan(self, vendor):
         """The plan of an INFER_FREE vendor with no named plan, from its fresh available list: an ultra-only id -> ultra, else a

@@ -25,7 +25,7 @@ How to open, follow up, watch and stop workers on each host: [hosts.md](hosts.md
   committed. A refused worker or review launch leaves the unit incomplete: every change needs its
   cross-vendor review.
 - agy: use it as the orchestrator only interactively, with the Orchestrator model. It has more than one id
-  (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator-g1-pro`): pass the id of your own conversation, and no
+  (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`): pass the id of your own conversation, and no
   effort. In `.tagteam/agy-models.jsonl` take the most recent line with your conversation id (`cid`; the
   `ANTIGRAVITY_CONVERSATION_ID` of your shell) whose `model` is one of the `orchestrators` ids of `models.json`; the log
   also holds the execution model, so the last line may name that one. Without such a line, ask `agy models` or the user. If the user chose a single model such as the Argon model instead, pass that model and its effort:

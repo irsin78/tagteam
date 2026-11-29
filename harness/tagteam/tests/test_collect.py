@@ -138,7 +138,7 @@ class CollectTest(unittest.TestCase):
         self.assertIn(("no_longer_available", "gemini-4-argon"), gby)
         self.assertNotIn(("missing_registered", "gemini-4-argon"), gby)  # free-tier lists omit it
 
-    ORCH = "gemini-pro-orchestrator-g1-pro"
+    ORCH = "gemini-pro-orchestrator-argon"
 
     def agy_listing(self, *extra_lines):
         lines = read(os.path.join(FIX, "agy_models.txt")).rstrip("\n").split("\n") + list(extra_lines)
@@ -809,6 +809,21 @@ class BenchTest(CollectTest):
 
 for _name in [n for n in dir(CollectTest) if n.startswith("test_")]:
     setattr(BenchTest, _name, None)  # run only the bench tests here; the base tests already ran
+
+
+class PlanRemovedTest(unittest.TestCase):
+    """plans.<vendor> "none" removes a vendor from collection, read like the router does (case and spaces ignored)."""
+
+    def test_none_ignores_case_and_spaces(self):
+        for word in ("none", "None", " NONE "):
+            self.assertTrue(mc.plan_removed({"plans": {"google": word}}, "google"), word)
+        for local in ({}, {"plans": {}}, {"plans": {"google": "free"}}, {"plans": {"google": None}}, {"plans": {"google": 3}}):
+            self.assertFalse(mc.plan_removed(local, "google"), local)
+
+    def test_refresh_skips_a_removed_vendor(self):
+        models = {"vendors": {v: {} for v in mc.LISTERS}}
+        self.assertNotIn("google", mc.refresh_vendors(models, {"plans": {"google": "None"}}))
+        self.assertIn("google", mc.refresh_vendors(models, {"plans": {"google": "Free"}}))
 
 
 if __name__ == "__main__":
