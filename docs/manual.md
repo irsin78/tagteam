@@ -13,7 +13,7 @@ are in the project you installed into. Commands are written `python3`; on Window
 |---|---|
 | [1. Install and update](#1-install-and-update) | What is overwritten? What else does the installer do? 1.1 is it working? 1.2 Codex hook trust, repair after a move; 1.3 agy hooks and their recovery; 1.4 updating with the skill |
 | [2. Where things live](#2-where-things-live) | Which file holds what; which are committed; the state folder |
-| [3. Running a mission](#3-running-a-mission) | How a mission runs; when sessions open and what to do if the host refuses (3.1); worker definitions (3.2); Codex as orchestrator (3.3); agy as orchestrator (3.4) |
+| [3. Running a mission](#3-running-a-mission) | How a mission runs; when sessions open and what to do if the host refuses (3.1); worker definitions (3.2); Codex and agy as orchestrators (3.3–3.4); handoff and PC common memory (3.5–3.6) |
 | [4. Verification and review](#4-verification-and-review) | Who reviews; how a review is made read-only |
 | [5. The router](#5-the-router) | How a model is chosen (5.1); grades; pin or hide a model (5.2); mark a quota exhausted (5.3) |
 | [6. The role hook](#6-the-role-hook) | What the hook does; fix a wrong session role |
@@ -402,6 +402,61 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
    --orchestrator-effort <effort>`) instead of the Orchestrator id.
 6. The orchestrator and its google workers draw on the same agy account limits. A google worker that uses the limit up also
    stops the orchestrator; `exhausted.json` only sends later workers to another vendor.
+
+### 3.5 Handing off a mission
+
+Use the mission's existing `intent.md` and `status.md`. Update `status.md` when a
+decision, verification result, or next step changes. Include work in flight
+and the next place to start. Before switching hosts or closing a session, ask
+the active orchestrator to save any pending handoff details. In the next
+session, identify the current repository and mission, then read both files and
+reconcile them with Git status and recent commits.
+
+Claude Code and Codex have session-end hooks for cleanup or prepared state.
+They cannot request a final model turn to write the handoff. Closing the
+process therefore relies on the latest saved mission status, including when
+hooks are unavailable or termination is abrupt. The handoff contains a mission
+summary. Conversation transcripts and tool logs stay where the host keeps them.
+[Claude Code hooks](https://code.claude.com/docs/en/hooks#sessionend)
+[Codex hooks](https://learn.chatgpt.com/docs/hooks#sessionend)
+
+### 3.6 PC common memory
+
+Save short personal working conventions once and reuse them across projects
+on the same PC. It uses `~/.tagteam/memory.md` or `$TAGTEAM_HOME/memory.md`
+when configured. Claude and Codex load it on the first prompt of an orchestrator
+session and on resume when the role is already known. The hook reads it locally
+and passes it into the orchestrator's model context. Delegates and subagents
+receive task-specific guidance in their briefs. The role guard blocks direct
+worker edits to the memory file through its recognized editing tools. If the
+file is missing or unreadable, mission handoff still uses the project documents.
+
+Ask the orchestrator to remember, show, change, or forget a preference. A request
+just for the current task stays with that task. You can also edit `memory.md`
+directly in a text editor. Save it as UTF-8 and keep it within 2,048 bytes.
+The following commands work from the installed project's root.
+
+```text
+python .claude/tagteam/common_memory.py show
+python .claude/tagteam/common_memory.py replace --if-revision REV --file PATH
+python .claude/tagteam/common_memory.py clear --if-revision REV
+```
+
+`show` returns JSON with the current text and revision. For an explicit edit,
+pass that revision to `replace` and provide the complete updated text through
+UTF-8 standard input or a UTF-8 file. Use `clear` to remove all saved rules on
+request. If the revision has changed, show the latest text before attempting
+the edit again. A failed write preserves the prior memory. If `show` rejects
+invalid UTF-8 or oversized memory, repair the file manually or move it aside
+before starting a new memory file. Keep the repaired text within the limit.
+
+The limit is 2,048 UTF-8 bytes. The orchestrator can combine duplicate
+preferences and shorten them while keeping their scope, exceptions, and
+prohibitions. If a lower-priority preference needs to make room, it explains
+the proposed removal and addition before saving the replacement. It keeps
+rules marked for retention and asks you to decide if no replacement is clear.
+Keep credentials and mission progress in their existing locations. Saved
+preferences apply within current instructions and permissions.
 
 ## 4. Verification and review
 

@@ -58,18 +58,120 @@ class GuardCase(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.state = os.path.join(self._tmp.name, "state")
+        self.home = os.path.join(self._tmp.name, "home")
         os.makedirs(self.state)
         self.cfg = os.path.join(self._tmp.name, "cfg")  # no models.local.json unless a test writes one
         os.makedirs(self.cfg)
 
     def run_guard(self, event, payload=None, host=None, env=None, raw=None):
-        e = dict(os.environ, TAGTEAM_STATE_DIR=self.state, TAGTEAM_CONFIG_DIR=self.cfg)
+        e = dict(os.environ, TAGTEAM_STATE_DIR=self.state, TAGTEAM_CONFIG_DIR=self.cfg, TAGTEAM_HOME=self.home)
         e.pop("HARNESS_DELEGATE_RUN", None)
         e.update(env or {})
         cmd = [sys.executable, GUARD, event] + (["--host", host] if host else [])
         data = raw if raw is not None else json.dumps(payload or {})
         return subprocess.run(cmd, input=data, capture_output=True, text=True, encoding="utf-8",
                               errors="replace", env=e, timeout=30)
+
+
+class CommonMemoryHookTest(GuardCase):
+    def write_memory(self, content):
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, "memory.md"), "wb") as f:
+            f.write(content)
+
+    def check_context(self, result, event, preferences):
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        out = json.loads(result.stdout)
+        self.assertEqual(set(out), {"hookSpecificOutput"})
+        payload = out["hookSpecificOutput"]
+        self.assertEqual(set(payload), {"hookEventName", "additionalContext"})
+        self.assertEqual(payload["hookEventName"], event)
+        context = payload["additionalContext"]
+        self.assertIn("within the current instructions and permissions", context)
+        self.assertEqual(json.loads(context.splitlines()[-1]), preferences)
+        return context
+
+    def test_known_orchestrators_in_two_projects_read_the_same_memory(self):
+        preferences = 'Prefer "metric" units.\nPrefer explicit paths.\nUse a dry run for caf\u00e9 examples.'
+        self.write_memory(preferences.encode("utf-8"))
+        for host in ("claude", "codex"):
+            with self.subTest(host=host):
+                project = os.path.join(self._tmp.name, host)
+                os.makedirs(project)
+                payload = {"session_id": "same-id", "cwd": project, "source": "startup"}
+                env = {"TAGTEAM_STATE_DIR": os.path.join(project, ".tagteam")}
+                pending_result = self.run_guard("SessionStart", payload, host=host, env=env)
+                self.assertEqual(pending_result.stdout.strip(), pending(host))
+                first = self.run_guard("UserPromptSubmit", dict(payload, prompt="hello"), host=host, env=env)
+                self.check_context(first, "UserPromptSubmit", preferences)
+                later = self.run_guard("UserPromptSubmit", dict(payload, prompt="continue"), host=host, env=env)
+                self.assertEqual(later.stdout, "")
+                result = self.run_guard("SessionStart", dict(payload, source="resume"), host=host, env=env)
+                context = self.check_context(result, "SessionStart", preferences)
+                self.assertIn("TAGTEAM: role=orchestrator host=" + host, context)
+                for extras, worker_env in (({"agent_id": "subagent"}, {}), ({}, {"HARNESS_DELEGATE_RUN": "1"})):
+                    worker_resume = self.run_guard("SessionStart", dict(payload, source="resume", **extras),
+                                                   host=host, env={**env, **worker_env})
+                    self.assertEqual(worker_resume.stdout.strip(), "TAGTEAM: role=worker host=" + host)
+                compact = self.run_guard("SessionStart", dict(payload, source="compact"), host=host, env=env)
+                self.assertEqual(compact.stdout.strip(), "TAGTEAM: role=orchestrator host=" + host)
+
+    def test_workers_subagents_and_unresolved_records_receive_no_memory(self):
+        self.write_memory(b"Only the project orchestrator should see this.")
+        for host in ("claude", "codex"):
+            for suffix, extra, prompt, env, role in (
+                    ("delegate", {}, "HARNESS ROLE: DELEGATE\nwork", {}, "worker"),
+                    ("launch", {}, "work", {"HARNESS_DELEGATE_RUN": "1"}, "worker"),
+                    ("subagent", {"agent_id": "agent"}, "work", {}, "worker"),
+                    ("bad", {}, "work", {}, "unresolved")):
+                with self.subTest(host=host, case=suffix):
+                    sid = host + "-" + suffix
+                    path = os.path.join(self.state, "sessions", sid + ".json")
+                    if suffix in ("bad", "subagent"):
+                        os.makedirs(os.path.dirname(path), exist_ok=True)
+                        with open(path, "w", encoding="utf-8") as f:
+                            f.write("{bad" if suffix == "bad" else '{"role":"orchestrator"}')
+                    payload = dict(extra, session_id=sid, prompt=prompt)
+                    out = self.run_guard("UserPromptSubmit", payload, host=host, env=env)
+                    self.assertEqual((out.returncode, out.stdout), (0, ""))
+                    # A launcher record remains a worker on resume without the launch environment.
+                    resume = self.run_guard("SessionStart", dict(payload, source="resume"), host=host)
+                    self.assertEqual(resume.stdout.strip(), "TAGTEAM: role=%s host=%s" % (role, host))
+
+    def test_missing_and_corrupt_memory_does_not_interrupt_role_recording(self):
+        for sid, content in (("missing", None), ("invalid-utf8", b"\xff"), ("oversize", b"x" * 2049)):
+            with self.subTest(sid=sid):
+                if content is not None:
+                    self.write_memory(content)
+                result = self.run_guard("UserPromptSubmit", {"session_id": sid, "prompt": "hello"}, host="codex")
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+                result = self.run_guard("SessionStart", {"session_id": sid, "source": "resume"}, host="codex")
+                self.assertEqual(result.stdout.strip(), "TAGTEAM: role=orchestrator host=codex")
+
+    def test_worker_direct_edits_to_common_memory_are_denied(self):
+        self.write_memory(b"Preferences")
+        memory = os.path.join(self.home, "memory.md")
+        for host, tool, args in (
+                ("claude", "Write", {"file_path": memory}),
+                ("claude", "Edit", {"file_path": "./memory.md"}),
+                ("codex", "apply_patch", {"patch": "*** Update File: memory.md\n"})):
+            with self.subTest(host=host, tool=tool):
+                payload = {"session_id": "worker", "agent_id": "worker", "cwd": self.home,
+                           "tool_name": tool, "tool_input": args}
+                result = self.run_guard("PreToolUse", payload, host=host)
+                self.assertIn("workers may not edit the control plane", result.stderr)
+                if host == "codex":
+                    decision = json.loads(result.stdout)["hookSpecificOutput"]
+                    self.assertEqual(decision["permissionDecision"], "deny")
+                else:
+                    self.assertEqual(result.returncode, 2)
+                payload.pop("agent_id")
+                allowed = self.run_guard("PreToolUse", payload, host=host)
+                self.assertEqual((allowed.returncode, allowed.stdout, allowed.stderr), (0, "", ""))
+
+    def test_memory_io_failure_is_silent(self):
+        with mock.patch("common_memory.read_memory", side_effect=PermissionError("unreadable")):
+            self.assertEqual(role_guard.memory_context(), "")
 
 
 class RoleGuardTest(GuardCase):

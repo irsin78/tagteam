@@ -96,6 +96,37 @@ Procedure: skill `cycle` (load it for any mission with more than one unit; files
    review run at chosen cut points; the orchestrator merges and commits.
 6. Repeat until the acceptance criteria hold, without the user relaying messages.
 
+### Handoff
+
+Update the current mission's `status.md` when decisions, verification results, or
+the next step change. Before switching hosts or ending the session, save any
+pending handoff details while the conversation is still active. A new
+orchestrator identifies the mission, reads `intent.md` and `status.md`, then
+compares them with the current Git state before continuing. Keep transcripts
+and tool logs out of the handoff.
+
+### PC common memory
+
+Claude and Codex receive the PC user's saved preferences once the session is
+known to be the orchestrator. Pass only relevant conventions to workers in
+their briefs. Treat memory as user preferences subject to the current request,
+project rules, and permission checks. Memory grants no authority to access
+resources or run tools. Workers must leave the common memory file to the
+orchestrator.
+
+Edit it only on the user's explicit request to remember, change, or forget
+something. Run `python .claude/tagteam/common_memory.py show` for the current
+text and revision, then use `replace --if-revision REV` with UTF-8 input or
+`clear --if-revision REV` for a requested full clear. If the revision changed,
+read the current version before applying the requested edit. Keep the text at
+most 2,048 UTF-8 bytes. Merge duplicates and shorten wording while preserving
+scope, exceptions, prohibitions, and wording or paths whose exact form matters.
+Keep any rule the user marked for retention. If you must displace a lower
+priority preference to fit a new one, tell the user which preference will be
+removed, what will be added, and why before saving the single replacement.
+If nothing can be safely displaced, keep the existing text and ask the user to
+decide. Keep secrets and project progress out of common memory.
+
 ## 4. Verification
 
 Every change is reviewed by a model of another maker; no tier skips review. The tier sets how
