@@ -108,7 +108,7 @@ if event == "PreToolUse":
 sys.exit(0)
 '''
 FAKE_COLLECT = '''import json, os, sys
-COLLECTOR_SCHEMA = 3
+COLLECTOR_SCHEMA = 4
 cfg = os.path.dirname(os.path.abspath(__file__))
 if "--write-available" in sys.argv:
     with open(os.path.join(cfg, "avail.log"), "a") as f:
@@ -153,6 +153,7 @@ def build_source(root, guard=STUB):
         "tagteam/role_guard.py": guard,
         "tagteam/state.py": REAL_STATE.read_text(encoding="utf-8"),
         "tagteam/models.json": "{}",
+        "tagteam/route.py": "def read_model_override(cdir, models): return models\n",
         "tagteam/models_collect.py": FAKE_COLLECT,
         "tagteam/models.local.json.example": '{"models": {}, "roles": {}, "tasks": {}}',
         "codex/hooks.json": json.dumps(HOOKS_TEMPLATE),
@@ -1610,15 +1611,19 @@ class InstallTests(unittest.TestCase):
         lines = (git_dst / ".gitignore").read_text(encoding="utf-8").splitlines()
         self.assertEqual(lines, ["node_modules", *local, ".tagteam/"])
 
-    def test_bench_written_once_when_key_set_and_file_missing(self):
+    def test_install_never_writes_bench_with_a_key_and_update_removes_existing_file(self):
         os.environ["TAGTEAM_AA_API_KEY"] = "k-123"
         code, out = self.run_install()
         self.assertEqual(code, 0)
-        self.assertTrue(self.bench.is_file())
-        self.assertEqual(self.calls.read_text().splitlines(), ["--write-bench --timeout 15|k-123"])
-        self.assertNotIn("k-123", out)
-        self.run_install("--update")  # file exists: not touched again
-        self.assertEqual(len(self.calls.read_text().splitlines()), 1)
+        self.assertFalse(self.bench.exists() or self.calls.exists())
+        self.bench.write_text('{"models":{"legacy":[]}}', encoding="utf-8")
+        override = self.bench.with_name("models.override.json")
+        override.write_text('{"schema":1}', encoding="utf-8")
+        code, out = self.run_install("--update")
+        self.assertEqual(code, 0, out)
+        self.assertIn("removed  .claude/tagteam/bench.local.json", out)
+        self.assertFalse(self.bench.exists() or self.calls.exists())
+        self.assertEqual(override.read_text(encoding="utf-8"), '{"schema":1}')
 
     def test_available_written_once(self):
         code, out = self.run_install()
@@ -1645,16 +1650,103 @@ class InstallTests(unittest.TestCase):
         self.run_install()
         self.assertFalse(self.bench.exists() or self.calls.exists())
 
-    def test_bench_failure_only_warns(self):
-        os.environ["TAGTEAM_AA_API_KEY"] = "k-123"
-        os.environ["FAKE_COLLECT_FAIL"] = "1"
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code, _ = self.run_install()
+    def test_failed_router_install_preserves_bench_until_retry(self):
+        self.run_install()
+        self.bench.write_text("legacy", encoding="utf-8")
+        router = self.src / "harness/tagteam/route.py"
+        replacement = router.read_bytes()
+        router.write_text("# old router", encoding="utf-8")
+        code, out = self.run_install("--update")
         self.assertEqual(code, 0)
+        self.assertIn("replacement router is not installed", out)
+        self.assertEqual(self.bench.read_text(encoding="utf-8"), "legacy")
+        router.write_bytes(replacement)
+        self.assertEqual(self.run_install("--update")[0], 0)
         self.assertFalse(self.bench.exists())
-        self.assertIn("warning", err.getvalue())
-        self.assertIn("HTTP 500", err.getvalue())
+
+    def test_bench_removal_error_reports_path_and_update_retries(self):
+        self.run_install()
+        self.bench.write_text("legacy", encoding="utf-8")
+        real_unlink = Path.unlink
+
+        def unlink(path, *args, **kwargs):
+            if path == self.bench:
+                raise PermissionError("benchmark is open")
+            return real_unlink(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "unlink", unlink):
+            code, out = self.run_install("--update")
+        self.assertEqual(code, 0)
+        self.assertIn(str(self.bench), out)
+        self.assertIn("benchmark is open", out)
+        self.assertTrue(self.bench.exists())
+        self.assertEqual(self.run_install("--update")[0], 0)
+        self.assertFalse(self.bench.exists())
+
+    def test_absent_bench_under_linked_directory_needs_no_cleanup(self):
+        rep = install.Report()
+        with mock.patch.object(install, "linked_path", side_effect=AssertionError("absent path should not be checked")):
+            install.retire_bench(rep, self.dst, self.src)
+        self.assertEqual(rep.notes, [])
+        self.assertEqual(rep.items, [])
+
+    def test_dangling_bench_link_is_preserved_and_reported(self):
+        self.bench.parent.mkdir(parents=True)
+        try:
+            self.bench.symlink_to(self.dst / "missing-bench")
+        except OSError as exc:
+            if os.name != "nt":
+                raise
+            self.skipTest(f"cannot create a symlink: {exc}")
+        rep = install.Report()
+        install.retire_bench(rep, self.dst, self.src)
+        self.assertTrue(self.bench.is_symlink())
+        self.assertIn("path is linked", rep.notes[0])
+
+    def test_retirement_recognizes_pre_move_skill_revisions(self):
+        blobs = {"b03aa530394a2054cff36e4275f4a282a992aebc", "8ab682382688fbead0014c8ea7b6b816cfe791b5",
+                 "8127d535b6a7bf46fee32a9598312e3e9cdce1bb", "aa573158772dc5a9961d3af61d4e88686886130d"}
+        self.assertTrue(blobs <= install.RETIRED_SKILL_BLOBS)
+
+    def test_retired_skill_removes_only_managed_copies(self):
+        self.run_install()
+        data = b"historic managed skill\n"
+        digest = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+        claude = self.dst / ".claude/skills/model-update/SKILL.md"
+        codex = self.dst / ".agents/skills/model-update/SKILL.md"
+        for path, content in ((claude, data.replace(b"\n", b"\r\n")), (codex, data + b"user edit\n")):
+            path.parent.mkdir()
+            path.write_bytes(content)
+        with mock.patch.object(install, "RETIRED_SKILL_BLOBS", {digest}):
+            self.assertEqual(dict(install.retired_skills(self.dst)), {claude.parent: True, codex.parent: False})
+            self.assertEqual(install.skill_copy_errors(self.dst), [])
+            code, out = self.run_install("--update")
+        self.assertEqual(code, 0)
+        self.assertFalse(claude.parent.exists())
+        self.assertEqual(codex.read_bytes(), data + b"user edit\n")
+        self.assertIn(str(codex.parent), out)
+
+    def test_linked_retired_skill_is_preserved(self):
+        self.run_install()
+        other = self.dst.parent / "custom-skill"
+        other.mkdir()
+        data = b"historic managed skill\n"
+        (other / "SKILL.md").write_bytes(data)
+        path = self.dst / ".agents/skills/model-update"
+        if os.name == "nt":
+            done = subprocess.run(["cmd", "/c", "mklink", "/J", str(path), str(other)], capture_output=True)
+            if done.returncode:
+                self.skipTest("cannot create a junction")
+        else:
+            path.symlink_to(other, target_is_directory=True)
+        marker = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+        with mock.patch.object(install, "RETIRED_SKILL_BLOBS", {marker}):
+            self.assertEqual(dict(install.retired_skills(self.dst)), {path: False})
+            code, out = self.run_install("--update")
+        self.assertEqual(code, 0)
+        self.assertIn(str(path), out)
+        self.assertEqual((other / "SKILL.md").read_bytes(), data)
+        self.assertTrue(path.is_dir())
 
     def test_check_and_dry_run_do_not_fetch_or_need_the_file(self):
         self.run_install()
@@ -1662,7 +1754,7 @@ class InstallTests(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(install.main([str(self.dst), "--check"]), 0)
             self.assertEqual(install.main([str(self.dst), "--source", str(self.src), "--schedule", "--dry-run"],
-                                          runner=lambda argv, input_text=None: (1, "no crontab")), 0)
+                                          runner=lambda argv, input_text=None: (1, "no crontab"), plat="linux"), 0)
         self.assertFalse(self.bench.exists() or self.calls.exists())
 
     def test_check_passes_with_stub(self):
@@ -2563,7 +2655,7 @@ class ScheduleTests(unittest.TestCase):
         base = Path(self._tmp.name)
         self.proj = (base / "proj").resolve()
         (self.proj / ".claude/tagteam").mkdir(parents=True)
-        (self.proj / ".claude/tagteam/models_collect.py").write_text("# collector\nCOLLECTOR_SCHEMA = 3\n", encoding="utf-8")
+        (self.proj / ".claude/tagteam/models_collect.py").write_text("# collector\nCOLLECTOR_SCHEMA = 4\n", encoding="utf-8")
         (self.proj / ".claude/tagteam/state.py").write_text(STATE_STUB, encoding="utf-8")
         self.state = base / "state"
         self.state.mkdir()
@@ -2586,7 +2678,11 @@ class ScheduleTests(unittest.TestCase):
         self.calls.append((argv, input_text))
         if argv[:2] == ["crontab", "-l"]:
             return (0, self.crontab) if self.crontab else (1, "no crontab")
-        return (1, "boom") if self.fail_cmd(argv) else (0, "")
+        if self.fail_cmd(argv):
+            return 1, "boom"
+        if argv == ["schtasks", "/Query", "/TN", self.name(), "/XML"]:
+            return 0, install.task_xml(self.cmd(), self.thome)
+        return 0, ""
 
     def sched(self, plat, dry=False):
         return install.Scheduler(self.proj, plat, self.runner, dry, python="/usr/bin/py", home=self.home, uid=501,
@@ -2738,7 +2834,7 @@ class ScheduleTests(unittest.TestCase):
             models.unlink()  # no models.json: the three known names
             self.assertEqual(len(install.cli_paths(self.proj)), 2)
             s = install.Scheduler(self.proj, "macos", self.runner, True, python="/opt/py/python3")
-            self.assertEqual(s.job_path(), f"{a}:{b}:/opt/py:/usr/bin:/bin:/usr/sbin:/sbin")
+            self.assertEqual(s.job_path(), f"{stored(a)}:{stored(b)}:/opt/py:/usr/bin:/bin:/usr/sbin:/sbin")
 
     def test_a_cli_script_that_needs_node_gets_the_folder_of_node(self):
         # npm CLI in ~/.npm-global/bin, node in /opt/homebrew/bin: '#!/usr/bin/env node' fails unless node is on PATH
@@ -2784,7 +2880,7 @@ class ScheduleTests(unittest.TestCase):
         mark = "# " + self.name()
         old_mark = "# " + self.legacy_name()  # an older per-project line is not ours to replace here
         foreign = f"0 3 * * * /usr/local/bin/backup.sh {mark}"  # somebody else's line with a similar comment
-        ours = f"0 9 * * 1 cd /h && /usr/bin/py /h/bin/models_collect.py --weekly >> /h/weekly.log 2>&1 {mark}"
+        ours = f"0 9 * * 1 cd /h && /usr/bin/py '{self.thome / 'bin/models_collect.py'}' --weekly >> /h/weekly.log 2>&1 {mark}"
         self.crontab = f"5 5 * * * other job\n{foreign}\n{ours}\n0 9 * * 1 legacy {old_mark}\n"
         self.quiet(self.sched("linux").schedule)
         written = self.calls[-1][1]
@@ -2794,8 +2890,8 @@ class ScheduleTests(unittest.TestCase):
         self.assertNotIn(ours, lines)
         self.assertEqual(len(lines), 4)
         # cron's PATH is minimal and its cwd is the home folder: the job changes into the machine folder first
-        self.assertTrue(lines[3].startswith(f"0 9 * * * cd {self.thome} && PATH={JOB_PATH} /usr/bin/py "), lines[3])
-        self.assertIn(f"{self.thome / 'bin/models_collect.py'} --daily", lines[3])
+        self.assertTrue(lines[3].startswith(f"0 9 * * * cd {install.shlex.quote(str(self.thome))} && PATH={JOB_PATH} /usr/bin/py "), lines[3])
+        self.assertIn(f"{install.shlex.quote(str(self.thome / 'bin/models_collect.py'))} --daily", lines[3])
         self.crontab = written
         self.calls.clear()
         self.quiet(self.sched("linux").remove_task)
@@ -2824,7 +2920,7 @@ class ScheduleTests(unittest.TestCase):
         code, out = self.quiet(self.sched("linux", dry=True).schedule)
         self.assertEqual(code, 0)
         (line,) = [ln for ln in out.splitlines() if ln.startswith("  crontab  ")]
-        self.assertTrue(line.startswith(f"  crontab  0 9 * * * cd {self.thome} && PATH={JOB_PATH} /usr/bin/py ")
+        self.assertTrue(line.startswith(f"  crontab  0 9 * * * cd {install.shlex.quote(str(self.thome))} && PATH={JOB_PATH} /usr/bin/py ")
                         and line.endswith(f" 2>&1 {mark}"), line)
         words = install.shlex.split(line[len("  crontab  0 9 * * * "):])  # the shell command as cron would hand it to sh
         self.assertEqual(words[words.index(">>") + 1], str(self.thome / "weekly.log"))
@@ -2914,8 +3010,11 @@ class ScheduleTests(unittest.TestCase):
         self.assertIsNone(install.installed_state_dir(self.proj))
 
     def test_main_flags(self):
+        machine = FakeMachine(self.home)
         calls = []
-        runner = lambda argv, input_text=None: calls.append(argv) or (0, "")
+        def runner(argv, input_text=None):
+            calls.append(argv)
+            return machine(argv, input_text)
         with mock.patch.dict(os.environ, {"TAGTEAM_HOME": str(self.thome)}), contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertEqual(install.main([str(self.proj), "--schedule", "--dry-run"], runner, "linux"), 0)
             self.assertEqual(install.main([str(self.proj), "--schedule"], runner, "windows"), 0)
@@ -2937,14 +3036,8 @@ class ScheduleTests(unittest.TestCase):
             code = install.main([str(self.proj), "--schedule", "--source", src], runner, "windows")
         self.assertEqual((code, calls), (1, []))
 
-    def test_skill_file(self):
-        text = SKILL.read_text(encoding="utf-8")
-        self.assertLessEqual(len(text.splitlines()), 80)
-        self.assertTrue(text.startswith("---\nname: model-update\ndescription:"))
-        self.assertIn("Do not use it in a worker", text)
-        for kw in ("worker", "model-update.json", "route.py", "Artificial Analysis", "FrontierSWE", "candidate",
-                   "probe", "--check", "[fix:", "Commit", "--mark-applied"):
-            self.assertIn(kw, text, kw)
+    def test_retired_skill_is_absent_from_template(self):
+        self.assertFalse(SKILL.exists())
 
 
 class InstallRecordTests(unittest.TestCase):
@@ -3285,7 +3378,8 @@ class FakeMachine:
             (self.agents() / f"net.tagteam.{name}.plist").write_bytes(plistlib.dumps(job))
             self.loaded.add("net.tagteam." + name)
         else:
-            self.crontab += f"0 9 * * 1 /usr/bin/python3 /x/models_collect.py --project {project} # {name}\n"
+            argument = install.shlex.quote(str(project)).replace("%", "\\%")
+            self.crontab += f"0 9 * * 1 /usr/bin/python3 /x/models_collect.py --project {argument} # {name}\n"
 
     def machine_tasks(self, plat):
         """How many machine tasks (tagteam-models, not tagteam-models-<hash>) are registered."""
@@ -3516,7 +3610,7 @@ class MachineTaskTests(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.machine = FakeMachine(self.home)
         self.src = build_source(self.base / "src")
-        self.set_schema(3)
+        self.set_schema(4)
 
     def set_schema(self, schema):
         (self.src / "harness/tagteam/models_collect.py").write_text(collector_text(schema), encoding="utf-8")
@@ -3559,7 +3653,9 @@ class MachineTaskTests(unittest.TestCase):
                     self.assertEqual(job["StandardOutPath"], str(self.thome / "weekly.log"))
                 if plat == "linux":
                     (line,) = self.machine.crontab.splitlines()
-                    self.assertIn(f"{self.thome / 'bin/models_collect.py'} --daily >> {self.thome / 'weekly.log'} 2>&1 # tagteam-models", line)
+                    collector = install.shlex.quote(str(self.thome / "bin/models_collect.py"))
+                    log = install.shlex.quote(str(self.thome / "weekly.log"))
+                    self.assertIn(f"{collector} --daily >> {log} 2>&1 # tagteam-models", line)
                 if plat == "windows":
                     self.assertEqual(self.machine.tasks, {"tagteam-models"})
 
@@ -3599,7 +3695,8 @@ class MachineTaskTests(unittest.TestCase):
         else:
             (line,) = m.crontab.splitlines()
             self.assertTrue(line.startswith("0 9 * * * "), line)
-            self.assertIn("models_collect.py --daily ", line)
+            self.assertIn("models_collect.py", line)
+            self.assertIn("--daily ", line)
 
     def test_a_weekly_task_of_an_older_install_is_reported_and_registered_again_as_daily(self):
         for plat in PLATFORMS:
@@ -3661,7 +3758,8 @@ class MachineTaskTests(unittest.TestCase):
                 self.machine.calls.clear()
                 code, out, err = self.run_main(a, plat, "--update")
                 self.assertEqual(code, 0, err)
-                self.assertIn("the schedule of the machine task tagteam-models could not be verified; it was left as it is", out)
+                self.assertIn("the machine task tagteam-models could not be verified and was left in place", err)
+                self.assertEqual(self.run_main(a, plat, "--schedule")[0], 1)
                 self.assertEqual(self.machine.writes(), [])
 
     def test_macos_boots_the_old_job_out_before_the_new_plist_is_written(self):
@@ -3841,8 +3939,8 @@ class MachineTaskTests(unittest.TestCase):
     def test_the_collector_copy_follows_the_schema_number(self):
         a, b = self.project("a"), self.project("b")
         self.run_main(a, "windows")
-        self.assertIn("COLLECTOR_SCHEMA = 3", self.bin_text())  # no copy yet: copied
-        self.set_schema(4)
+        self.assertIn("COLLECTOR_SCHEMA = 4", self.bin_text())
+        (self.thome / "bin/models_collect.py").write_text(collector_text(3), encoding="utf-8")
         self.run_main(b, "windows")
         self.assertIn("COLLECTOR_SCHEMA = 4", self.bin_text())  # newer project: overwrites
         self.set_schema(3)
@@ -3875,6 +3973,15 @@ class MachineTaskTests(unittest.TestCase):
         self.run_main(a, "windows", "--update")
         self.assertTrue((self.thome / "bin/state.py").is_file())
         self.assertEqual(self.bin_text(), collector_text(4))
+
+    def test_new_scheduler_cannot_start_an_old_shared_collector(self):
+        a = self.project("a")
+        self.set_schema(3)
+        code, out, err = self.run_main(a, "windows", "--schedule")
+        self.assertEqual(code, 1)
+        self.assertIn("before scheduling CLI-only collection", err)
+        self.assertEqual(self.machine.writes(), [])
+        self.assertFalse((self.thome / "bin").exists())
 
     def test_the_copy_is_written_state_first_and_each_file_atomically(self):
         a = self.project("a")
@@ -4093,10 +4200,10 @@ class MachineTaskTests(unittest.TestCase):
         self.assertFalse(install.names_project(["--project"], proj))
 
     def test_only_lock_contention_is_waited_for(self):
-        import errno
-        import fcntl
         if os.name == "nt":
             self.skipTest("flock errors are POSIX")
+        import errno
+        import fcntl
         for code, waits in ((errno.EAGAIN, True), (errno.EACCES, True), (errno.EDEADLK, True), (errno.ENOLCK, False),
                             (errno.EOPNOTSUPP, False)):
             with mock.patch.object(fcntl, "flock", side_effect=OSError(code, os.strerror(code))), \
@@ -4237,13 +4344,13 @@ class MachineTaskTests(unittest.TestCase):
         self.assertIn("weekly check: machine task missing\n", self.report(a, "macos"))
 
     def test_the_schedule_is_judged_by_the_collector_arguments_and_the_trigger(self):
-        argv = ["C:/Py/python.exe", "C:/u/.tagteam/bin/models_collect.py"]
+        argv = ["C:/Py/python.exe", str(self.thome / "bin/models_collect.py")]
         daily = install.task_xml(argv + ["--daily"], "C:/u/tools--weekly-tools")  # --weekly in a folder name is not the flag
         weekly = daily.replace("<ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>",
                                "<ScheduleByWeek><DaysOfWeek><Monday /></DaysOfWeek><WeeksInterval>1</WeeksInterval></ScheduleByWeek>")
         cases = ((daily, False), (weekly, True), (install.task_xml(argv + ["--weekly"], "C:/u"), True),
                  (daily[:daily.index("</Exec>")], None),  # truncated
-                 (daily.replace("--daily", "--daily-x"), None), (daily.replace("bin/models_collect.py", "bin/other.py"), None),
+                 (daily.replace("--daily", "--daily-x"), None), (daily.replace("models_collect.py", "other.py"), None),
                  (daily.replace("<DaysInterval>1<", "<DaysInterval>2<"), None),
                  # --weekly on a schedule someone changed by hand (every two days) is left as it is
                  (install.task_xml(argv + ["--weekly"], "C:/u").replace("<DaysInterval>1<", "<DaysInterval>2<"), None),
@@ -4262,6 +4369,7 @@ class MachineTaskTests(unittest.TestCase):
                                      (["/bin/echo", "--weekly"], {"Weekday": 1, "Hour": 9, "Minute": 0}, None),  # not our collector
                                      (["/usr/bin/py", "/t/bin/models_collect.py", "--weekly-x"], {"Weekday": 1}, None)):
             with self.subTest(args=args, interval=interval):
+                args = [str(self.thome / "bin/models_collect.py") if a == "/t/bin/models_collect.py" else a for a in args]
                 plist.write_bytes(plistlib.dumps({"ProgramArguments": args, "StartCalendarInterval": interval}))
                 self.assertIs(s.is_outdated(), want)
         s = install.Scheduler(self.base, "linux", self.machine)
@@ -4271,8 +4379,8 @@ class MachineTaskTests(unittest.TestCase):
                            ("0 9 * * * cd /t && /usr/bin/py /t/bin/models_collect.py --weekly-x # tagteam-models", None),
                            ("0 9 1 * * cd /t && /usr/bin/py /t/bin/models_collect.py --daily # tagteam-models", None)):
             with self.subTest(line=line):
-                self.machine.crontab = line + "\n"
-                self.assertIs(s.is_outdated(), want)
+                self.machine.crontab = line.replace("/t/bin/models_collect.py", f'\"{self.thome / "bin/models_collect.py"}\"') + "\n"
+                self.assertIs(s.is_outdated(), False if "--weekly-x" in line else want)
 
     def test_macos_a_plist_that_cannot_be_written_brings_the_old_job_back(self):
         a = self.project("a")
@@ -4398,7 +4506,7 @@ class MachineTaskTests(unittest.TestCase):
         self.assertIn("weekly check: this project registered\n", text)
         self.assertIn("weekly check: cache none\n", text)
         self.assertIn("WARN weekly check: 1 per-project task(s) left from an older install (removed when each project is updated)\n", text)
-        self.assertEqual(text.count("WARN"), 1)
+        self.assertIn("CLI-only transition pending or unverified", text)
 
     def test_check_warns_when_the_policy_is_weekly_but_nothing_is_registered(self):
         a = self.project("a")
@@ -4415,7 +4523,7 @@ class MachineTaskTests(unittest.TestCase):
         text = out.getvalue()
         self.assertIn("weekly check: machine task missing\n", text)
         self.assertIn("weekly check: this project not registered\n", text)
-        self.assertIn("weekly check: cache claude 0d, google ?, openai 3d, aa 7d\n", text)
+        self.assertIn("weekly check: cache claude 0d, google ?, openai 3d\n", text)
         self.assertIn("WARN weekly check: the machine task tagteam-models is missing", text)
         self.assertIn("WARN weekly check: this project is not in", text)
         (a / "AGENTS.md").write_text("## Project policy\n- Model list check: off\n", encoding="utf-8")

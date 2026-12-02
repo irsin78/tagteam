@@ -122,7 +122,7 @@ class CacheBase(unittest.TestCase):
         write(path, json.dumps(data))
 
     def cache_file(self, item):
-        return mc.cache_path(self.home, item)
+        return os.path.join(self.home, "cache", "aa.json") if item == "aa" else mc.cache_path(self.home, item)
 
 
 class FreshnessTest(CacheBase):
@@ -130,45 +130,42 @@ class FreshnessTest(CacheBase):
         code, text = self.run_main(key=KEY)
         self.assertEqual(code, 0, text)
         self.assertEqual(self.all_calls(), self.per(1))
-        self.assertEqual(self.aa.calls, [1, 2])
-        self.assertIn("cache: claude 0d, google 0d, openai 0d, aa 0d", text)
+        self.assertEqual(self.aa.calls, [])
+        self.assertIn("cache: claude 0d, google 0d, openai 0d", text)
         self.run_main(key=KEY)
         self.run_main("--write-bench", key=KEY)
         self.run_main("--write-available", key=KEY)
         self.assertEqual(self.all_calls(), self.per(1))
-        self.assertEqual(self.aa.calls, [1, 2])
+        self.assertEqual(self.aa.calls, [])
 
     def test_cache_older_than_six_days_is_fetched_once_more(self):
         self.run_main(key=KEY)
-        for item in VENDORS + ("aa",):
+        for item in VENDORS:
             self.age(item, 5)
         self.run_main(key=KEY)
-        self.assertEqual((self.all_calls(), self.aa.calls), (self.per(1), [1, 2]))
-        for item in VENDORS + ("aa",):
+        self.assertEqual((self.all_calls(), self.aa.calls), (self.per(1), []))
+        for item in VENDORS:
             self.age(item, 7)
         code, text = self.run_main(key=KEY)
         self.assertEqual(self.all_calls(), self.per(2))
-        self.assertEqual(self.aa.calls, [1, 2, 1, 2])
-        self.assertIn("aa 0d", text)
+        self.assertEqual(self.aa.calls, [])
 
     def test_only_the_stale_item_is_fetched(self):
         self.run_main(key=KEY)
         self.age("google", 8)
-        self.age("aa", 3)
         _, text = self.run_main(key=KEY)
         self.assertEqual(self.all_calls(), {"claude": 2, "google": 4, "openai": 2})
-        self.assertEqual(self.aa.calls, [1, 2])
-        self.assertIn("aa 3d", text)
+        self.assertEqual(self.aa.calls, [])
 
     def test_refresh_flag_fetches_even_when_fresh(self):
         self.run_main(key=KEY)
         self.run_main("--refresh", key=KEY)
         self.assertEqual(self.all_calls(), self.per(2))
-        self.assertEqual(self.aa.calls, [1, 2, 1, 2])
+        self.assertEqual(self.aa.calls, [])
         self.run_main("--write-available", "--refresh")
         self.assertEqual(self.all_calls(), self.per(3))
         self.run_main("--write-bench", "--refresh", key=KEY)
-        self.assertEqual(self.aa.calls, [1, 2, 1, 2, 1, 2])
+        self.assertEqual(self.aa.calls, [])
 
     def test_a_future_stamp_is_not_fresh(self):
         self.run_main()
@@ -178,18 +175,16 @@ class FreshnessTest(CacheBase):
 
     def test_a_failed_fetch_keeps_the_previous_cache(self):
         self.run_main(key=KEY)
-        for item in VENDORS + ("aa",):
+        for item in VENDORS:
             self.age(item, 8)
-        before = {i: read(self.cache_file(i)) for i in VENDORS + ("aa",)}
+        before = {i: read(self.cache_file(i)) for i in VENDORS}
         self.failing = {"openai"}
-        self.aa.fail = TimeoutError("timed out")
         code, _ = self.run_main(key=KEY)
         self.assertEqual(code, 1)
         prop = self.proposal()
-        self.assertEqual((prop["cli"]["openai"]["status"], prop["bench"]["status"]), ("error", "error"))
+        self.assertEqual(prop["cli"]["openai"]["status"], "error")
         self.assertEqual(prop["cli"]["claude"]["status"], "ok")
         self.assertEqual(read(self.cache_file("openai")), before["openai"])
-        self.assertEqual(read(self.cache_file("aa")), before["aa"])
         self.assertNotEqual(read(self.cache_file("claude")), before["claude"])  # the others were refreshed
 
     def test_plan_none_vendor_is_not_fetched(self):
@@ -199,7 +194,7 @@ class FreshnessTest(CacheBase):
         self.assertEqual(self.calls("openai"), 0)
         self.assertEqual(self.proposal()["cli"]["openai"]["status"], "skipped")
         self.assertFalse(os.path.exists(self.cache_file("openai")))
-        self.assertIn("cache: claude 0d, google 0d, aa none\n", text)
+        self.assertIn("cache: claude 0d, google 0d\n", text)
 
     def test_cache_files_have_the_documented_shape_and_never_hold_the_key(self):
         self.run_main(key=KEY)
@@ -210,9 +205,7 @@ class FreshnessTest(CacheBase):
             self.assertIn("listing", data)
         self.assertEqual(json.loads(read(self.cache_file("claude")))["listing"],
                          {"families": ["fable", "haiku", "opus", "sonnet"]})
-        aa = json.loads(read(self.cache_file("aa")))
-        self.assertEqual((aa["schema"], aa["index_version"], aa["remaining"]), (1, 5, "90"))
-        self.assertTrue(aa["rows"])
+        self.assertFalse(os.path.exists(self.cache_file("aa")))
         for root, _, names in os.walk(self.home):
             for name in names:
                 self.assertNotIn(KEY, read(os.path.join(root, name)))
@@ -239,37 +232,43 @@ class FreshnessTest(CacheBase):
         self.assertEqual(self.calls("openai"), 4)
 
 
-class AAKeyTest(CacheBase):
-    def test_a_run_without_key_keeps_aa_json_and_uses_it(self):
-        self.run_main(key=KEY)
-        before = read(self.cache_file("aa"))
-        code, text = self.run_main()
-        self.assertEqual(code, 0, text)
-        self.assertEqual(read(self.cache_file("aa")), before)
-        self.assertEqual(self.aa.calls, [1, 2])
-        bench = self.proposal()["bench"]
-        self.assertEqual(bench["status"], "ok")
-        self.assertEqual(bench["cached_at"], json.loads(before)["fetched"])
-        self.age("aa", 30)  # stale, and no key to refresh it: still kept and used
-        before = read(self.cache_file("aa"))
-        self.run_main("--refresh")
-        self.assertEqual(read(self.cache_file("aa")), before)
-        self.assertEqual(self.aa.calls, [1, 2])
+class RetiredAATest(CacheBase):
+    def test_normal_and_cache_modes_ignore_legacy_aa_files(self):
+        aa = self.cache_file("aa")
+        bench = os.path.join(self.cfg, "bench.local.json")
+        write(aa, '{"schema":1,"fetched":"2000-01-01T00:00:00Z","rows":[],"index_version":5}')
+        write(bench, '{"schema":1,"models":{"unused":[]}}')
+        for mode in ((), ("--refresh",), ("--from-cache",), ("--write-available",), ("--write-bench",)):
+            with self.subTest(mode=mode):
+                code, output = self.run_main(*mode, key=KEY)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(self.aa.calls, [])
+        self.assertEqual(read(aa), '{"schema":1,"fetched":"2000-01-01T00:00:00Z","rows":[],"index_version":5}')
+        self.assertEqual(read(bench), '{"schema":1,"models":{"unused":[]}}')
+        self.assertNotIn("bench", self.proposal())
 
-    def test_no_key_and_no_cache_is_skipped_and_writes_no_aa_json(self):
-        code, _ = self.run_main()
-        self.assertEqual((code, self.proposal()["bench"]["status"]), (0, "skipped"))
-        self.assertFalse(os.path.exists(self.cache_file("aa")))
-        self.assertIn("aa none", _)
+    def test_legacy_write_bench_prints_manual_command_without_creating_files(self):
+        code, output = self.run_main("--write-bench", "--refresh", key=KEY)
+        self.assertEqual(code, 0, output)
+        self.assertIn("python .claude/tagteam/update_models_from_aa.py", output)
         self.assertEqual(self.aa.calls, [])
+        self.assertFalse(os.path.exists(self.cache_file("aa")))
+        self.assertFalse(os.path.exists(os.path.join(self.cfg, "bench.local.json")))
 
-    def test_write_bench_uses_the_cache_without_a_key(self):
-        self.run_main(key=KEY)
-        code, text = self.run_main("--write-bench")
-        self.assertEqual(code, 0, text)
-        self.assertIn("wrote bench.local.json", text)
-        self.assertEqual(self.aa.calls, [1, 2])
-        self.assertIn("cache: aa 0d", text)
+    def test_preserves_distinct_legacy_proposals_and_their_applied_marker(self):
+        proposal = os.path.join(self.state, "model-update.json")
+        marker = os.path.join(self.state, "model-update.applied")
+        write(marker, '{"digest":"legacy"}')
+        for old in ('{"schema":1,"bench":{"status":"ok"}}', '{"schema":1,"changes":[{"kind":"bench_changed"}]}'):
+            write(proposal, old)
+            self.assertEqual(self.run_main(key=KEY)[0], 0)
+            self.assertEqual(self.proposal()["schema"], 2)
+        self.assertEqual(self.run_main("--from-cache", key=KEY)[0], 0)
+        archive = os.path.join(self.state, "model-update-history")
+        self.assertEqual(len(os.listdir(archive)), 2)
+        self.assertEqual({read(os.path.join(archive, fn)) for fn in os.listdir(archive)},
+                         {'{"schema":1,"bench":{"status":"ok"}}', '{"schema":1,"changes":[{"kind":"bench_changed"}]}'})
+        self.assertEqual(read(marker), '{"digest":"legacy"}')
 
 
 class LockTest(CacheBase):
@@ -290,8 +289,8 @@ class LockTest(CacheBase):
             return {"status": "ok", "version": "1"}, {"version": "1", "listing": listing}
         return mock.patch.object(mc, "fetch_vendor", fetch)
 
-    def refresh(self, force=False, since=None, items=VENDORS, key=""):
-        return mc.refresh_caches(self.home, list(items), key, 5, force, since if since is not None else time.time())
+    def refresh(self, force=False, since=None, items=VENDORS):
+        return mc.refresh_caches(self.home, list(items), 5, force, since if since is not None else time.time())
 
     def two_at_once(self, **kw):
         out = []
@@ -316,39 +315,31 @@ class LockTest(CacheBase):
         self.assertEqual(sorted(self.fetched), list(VENDORS))
 
     def test_two_refreshes_that_both_fail_attempt_each_call_once(self):
-        """A failed attempt is recorded: the second run reports it instead of calling the vendor or AA again."""
         self.failing = {"openai"}
-        self.aa.fail = mc.urllib.error.HTTPError("u", 429, "x", {"Retry-After": "3600"}, None)
         out = []
         env = dict(self.cli_env(), TAGTEAM_AA_API_KEY=KEY)
-        with mock.patch.dict(os.environ, env), mock.patch.object(mc, "aa_fetch_page", self.aa), \
-                mock.patch.object(mc, "LOCK_WAIT_SECONDS", 20):
+        with mock.patch.dict(os.environ, env), mock.patch.object(mc, "LOCK_WAIT_SECONDS", 20):
             since = time.time()
             threads = [threading.Thread(target=lambda: out.append(
-                mc.refresh_caches(self.home, list(VENDORS) + ["aa"], KEY, 5, False, since))) for _ in range(2)]
+                mc.refresh_caches(self.home, list(VENDORS), 5, False, since))) for _ in range(2)]
             for t in threads:
                 t.start()
             for t in threads:
                 t.join(30)
-        self.assertEqual(self.aa.calls, [1])  # one request, not one per run
-        self.assertEqual(self.all_calls(), {"claude": 2, "google": 2, "openai": 1})  # the failing CLI: one listing call
+        self.assertEqual(self.all_calls(), {"claude": 2, "google": 2, "openai": 1})
         self.assertEqual(len(out), 2)
         for results, busy in out:
             self.assertFalse(busy)
-            self.assertEqual((results["openai"][0]["status"], results["aa"][0]["status"]), ("error", "error"))
-            self.assertIn("Retry-After 3600", results["aa"][0]["detail"])
+            self.assertEqual(results["openai"][0]["status"], "error")
             self.assertEqual(results["openai"][0]["detail"], "down ***")
-        self.assertEqual(sorted(len(r) for r, _ in out), [2, 4])
+        self.assertEqual(sorted(len(r) for r, _ in out), [1, 3])
         attempts = mc.read_attempts(self.home)
-        self.assertEqual(sorted(attempts), ["aa", "claude", "google", "openai"])
-        self.assertEqual(attempts["aa"]["status"], "error")
-        # a run that starts later tries again
-        self.aa.fail = None
+        self.assertEqual(sorted(attempts), sorted(VENDORS))
+        self.assertEqual(attempts["openai"]["status"], "error")
         self.failing = set()
-        env = dict(self.cli_env(), TAGTEAM_AA_API_KEY=KEY)
-        with mock.patch.dict(os.environ, env), mock.patch.object(mc, "aa_fetch_page", self.aa):
-            results, _ = mc.refresh_caches(self.home, ["openai", "aa"], KEY, 5, False, time.time() + 1)
-        self.assertEqual((results["openai"][0]["status"], results["aa"][0]["status"]), ("ok", "ok"))
+        with mock.patch.dict(os.environ, self.cli_env()):
+            results, _ = mc.refresh_caches(self.home, ["openai"], 5, False, time.time() + 1)
+        self.assertEqual(results["openai"][0]["status"], "ok")
 
     def test_a_forced_refresh_after_an_older_cache_fetches(self):
         with self.fake_fetch():
@@ -435,7 +426,7 @@ class LockTest(CacheBase):
                 raise OSError("disk full")
             return real(home, item, entry)
         with mock.patch.object(mc, "write_cache", write_cache), mock.patch.dict(os.environ, self.cli_env()):
-            results, _ = mc.refresh_caches(self.home, list(VENDORS), "", 5, False, time.time())
+            results, _ = mc.refresh_caches(self.home, list(VENDORS), 5, False, time.time())
         self.assertEqual(results["claude"][0]["status"], "ok")
         self.assertEqual(results["google"][0]["status"], "error")
         self.assertIn("cannot write the google cache: disk full", results["google"][0]["detail"])
@@ -452,15 +443,11 @@ class KeyAndScopeTest(CacheBase):
         return blob
 
     def test_the_key_never_reaches_a_cache_proposal_log_or_output(self):
-        self.aa.echo = KEY  # a row field and the rate-limit header both carry it
         self.failing = {"openai"}  # and a failing CLI echoes it on stderr
         code, text = self.run_main(key=KEY)
         self.assertEqual(code, 1, text)
         blob = self.everything_written() + text
         self.assertNotIn(KEY, blob)
-        aa = json.loads(read(self.cache_file("aa")))
-        self.assertEqual(aa["rows"][0]["debug"], "token=***")
-        self.assertEqual(aa["remaining"], "90 ***")
         self.assertEqual(json.loads(read(self.cache_file("claude")))["version"], "1.0  ***")  # --version echoed it
         self.assertEqual(self.proposal()["cli"]["openai"]["detail"], "down ***")
         self.assertIn("***", read(os.path.join(self.state, "collect.log")) + blob)
@@ -517,7 +504,6 @@ class FromCacheTest(CacheBase):
         self.assertEqual(code, 0, text)
         self.assertEqual((self.all_calls(), list(self.aa.calls)), before)
         cached = self.proposal()
-        self.assertEqual(cached["bench"].pop("cached_at"), json.loads(read(self.cache_file("aa")))["fetched"])
         for prop in (online, cached):
             prop.pop("created")
         self.assertEqual(cached["digest"], online["digest"])
@@ -529,7 +515,6 @@ class FromCacheTest(CacheBase):
         prop = self.proposal()
         for vendor in VENDORS:
             self.assertEqual(prop["cli"][vendor], {"status": "error", "detail": "no cache"})
-        self.assertEqual(prop["bench"]["status"], "skipped")
         self.assertEqual(self.all_calls(), self.per(0))
         self.assertFalse(os.path.exists(self.home) and os.listdir(self.home))
 
@@ -544,11 +529,10 @@ class FromCacheTest(CacheBase):
 
     def test_from_cache_uses_stale_caches(self):
         self.run_main(key=KEY)
-        for item in VENDORS + ("aa",):
+        for item in VENDORS:
             self.age(item, 40)
         code, _ = self.run_main("--from-cache")
         self.assertEqual(code, 0)
-        self.assertEqual(self.proposal()["bench"]["status"], "ok")
         self.assertEqual(self.all_calls(), self.per(1))
 
     def test_usage_errors(self):
@@ -611,7 +595,7 @@ class WeeklyBase(CacheBase):
             return subprocess.run(argv, cwd=self.bin, env=full, stdout=out, stderr=subprocess.PIPE, text=True, timeout=120)
 
 class BinCopyWithoutGradingTest(unittest.TestCase):
-    """The daily job's copy in ~/.tagteam/bin/ has only models_collect.py and state.py: grading.py is imported lazily."""
+    """The daily job's copy in ~/.tagteam/bin/ has only models_collect.py and state.py."""
 
     def test_the_module_imports_and_parses_daily_without_grading(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -619,7 +603,7 @@ class BinCopyWithoutGradingTest(unittest.TestCase):
                 shutil.copy(os.path.join(TAGTEAM, name), folder)
             code = ("import sys; sys.path.insert(0, sys.argv[1]); import models_collect as m; "
                     "assert 'grading' not in sys.modules, 'grading imported at load'\n"
-                    "try:\n    m.grading_module()\nexcept ImportError:\n    print('no grading')")
+                    "print('no grading')")
             env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
             done = subprocess.run([sys.executable, "-I", "-c", code, folder], cwd=folder, env=env, capture_output=True,
                                   text=True, timeout=60)
@@ -661,29 +645,22 @@ class WeeklyTest(WeeklyBase):
         self.assertEqual(self.weekly_process().returncode, 0)
         self.assertEqual(self.all_calls(), self.per(2))
 
-    def test_one_run_one_aa_collection_and_both_projects_get_proposals(self):
-        env = dict(self.cli_env(), TAGTEAM_AA_API_KEY=KEY, TAGTEAM_STATE_DIR="", TAGTEAM_CONFIG_DIR="")
-        out = io.StringIO()
-        with mock.patch.dict(os.environ, env), mock.patch.object(mc, "aa_fetch_page", self.aa), \
-                contextlib.redirect_stdout(out):
-            code = mc.main(["--weekly"])
-        self.assertEqual(code, 0, out.getvalue())
-        self.assertEqual(self.aa.calls, [1, 2])
-        self.assertEqual(self.all_calls(), self.per(1))
-        for proj in self.projects:
-            bench = self.proposal_of(proj)["bench"]
-            self.assertEqual(bench["status"], "ok")
-            self.assertIn("cached_at", bench)
-        self.assertIn("aa=ok", self.log())
-        self.assertNotIn(KEY, self.log() + out.getvalue() + read(self.cache_file("aa")))
-
-    def test_without_a_key_weekly_leaves_the_aa_cache_alone(self):
-        self.run_main(key=KEY)
-        before = read(self.cache_file("aa"))
-        self.assertEqual(self.weekly_process().returncode, 0)
-        self.assertEqual(read(self.cache_file("aa")), before)
-        self.assertEqual(self.proposal_of(self.projects[0])["bench"]["status"], "ok")
-        self.assertIn("aa=skipped", self.log())
+    def test_registered_legacy_collector_is_bypassed_and_its_proposal_is_kept(self):
+        project = self.projects[0]
+        path = os.path.join(project, ".claude", "tagteam", "models_collect.py")
+        write(path, "COLLECTOR_SCHEMA = 3\nraise AssertionError('legacy collector executed')\n")
+        legacy = os.path.join(project, ".tagteam", "model-update.json")
+        write(legacy, '{"schema":1,"bench":{"status":"ok"}}')
+        old_cache = self.cache_file("aa")
+        write(old_cache, '{"schema":1,"fetched":"2000-01-01T00:00:00Z","rows":[],"index_version":5}')
+        done = self.weekly_process()
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertEqual(read(legacy), '{"schema":1,"bench":{"status":"ok"}}')
+        self.assertIn("project collector needs updating", self.log())
+        local = json.loads(read(os.path.join(project, ".claude", "tagteam", "models.local.json")))
+        self.assertEqual(sorted(local["available"]), sorted(VENDORS))
+        self.assertEqual(self.proposal_of(self.projects[1])["schema"], 2)
+        self.assertEqual(read(old_cache), '{"schema":1,"fetched":"2000-01-01T00:00:00Z","rows":[],"index_version":5}')
 
     def test_a_deleted_project_leaves_the_list_and_is_logged(self):
         no_collector = self.make_project("three")
@@ -697,7 +674,7 @@ class WeeklyTest(WeeklyBase):
         log = self.log()
         for path, reason in ((gone, "folder missing"), (no_collector, "collector missing"),
                              (self.projects[1], "folder missing")):
-            self.assertIn("project %s removed from the list: %s" % (path, reason), log)
+            self.assertIn("project %s removed from the list: %s" % (path.replace("\\", "/"), reason), log)
         self.assertIn("removed=3", done.stdout)
 
     def test_exit_codes(self):
@@ -722,7 +699,7 @@ class WeeklyTest(WeeklyBase):
 
     def test_a_project_that_hangs_is_cut_off(self):
         hang = os.path.join(self.projects[0], ".claude", "tagteam", "models_collect.py")
-        write(hang, "import time\ntime.sleep(60)\n")
+        write(hang, "COLLECTOR_SCHEMA = 4\nimport time\ntime.sleep(60)\n")
         out = io.StringIO()
         with mock.patch.dict(os.environ, dict(self.weekly_env, TAGTEAM_STATE_DIR="")), \
                 mock.patch.object(mc, "PROJECT_TIMEOUT", 1), contextlib.redirect_stdout(out):
@@ -761,7 +738,7 @@ class WeeklyTest(WeeklyBase):
 class WeeklyScopeTest(WeeklyBase):
     """The weekly job's children: what they are given and what of their output is kept."""
     def echo_child(self, proj, body):
-        write(os.path.join(proj, ".claude", "tagteam", "models_collect.py"), body)
+        write(os.path.join(proj, ".claude", "tagteam", "models_collect.py"), "COLLECTOR_SCHEMA = 4\n" + body)
 
     def run_weekly_here(self, key=""):
         env = dict(self.cli_env(), TAGTEAM_AA_API_KEY=key, TAGTEAM_STATE_DIR="", TAGTEAM_CONFIG_DIR="")
@@ -778,7 +755,7 @@ class WeeklyScopeTest(WeeklyBase):
         code, out = self.run_weekly_here(key=KEY)
         self.assertEqual(code, 0, out)
         log = self.log()
-        self.assertNotIn(KEY, log + out + read(self.cache_file("aa")))
+        self.assertNotIn(KEY, log + out)
         self.assertIn("HASKEY=False HOME=%s leaked ***" % self.home, log)
 
     def test_a_relative_machine_folder_reaches_the_children_as_an_absolute_one(self):
@@ -888,33 +865,22 @@ class DailyTest(DailyBase):
         self.assertEqual(sorted(self.local_of(self.projects[0])["available"]), ["claude", "google"])
         self.assertEqual(sorted(self.local_of(self.projects[1])["available"]), list(VENDORS))
 
-    def test_a_fresh_aa_cache_is_not_fetched_and_a_stale_one_is(self):
-        code, out = self.run_daily_here(key=KEY)  # no AA cache yet: fetched
-        self.assertEqual((code, self.aa.calls), (0, [1, 2]), out)
-        self.age("aa", 5)
-        before = read(self.cache_file("aa"))
-        code, out = self.run_daily_here(key=KEY)
-        self.assertEqual(code, 0, out)
-        self.assertEqual(self.aa.calls, [1, 2])  # fresh: left alone, not a failure
-        self.assertEqual(read(self.cache_file("aa")), before)
-        self.assertIn("aa=fresh", out)
-        self.assertEqual(self.all_calls(), self.per(2))  # the CLI lists are refreshed every run
-        self.age("aa", 7)
-        code, out = self.run_daily_here(key=KEY)
-        self.assertEqual((code, self.aa.calls), (0, [1, 2, 1, 2]), out)
-        self.assertIn("aa=ok", out)
-
-    def test_an_aa_failure_when_stale_is_exit_1_and_the_lists_are_still_written(self):
-        self.aa.fail = TimeoutError("timed out")
-        code, out = self.run_daily_here(key=KEY)
-        self.assertEqual(code, 1, out)
-        self.assertIn("aa=error", out)
+    def test_daily_and_weekly_leave_expired_aa_cache_alone_even_with_key(self):
+        path = self.cache_file("aa")
+        old = '{"schema":1,"fetched":"2000-01-01T00:00:00Z","rows":[],"index_version":5}'
+        write(path, old)
+        for flag in ("--daily", "--weekly"):
+            code, out = self.run_daily_here(flag=flag, key=KEY)
+            self.assertEqual(code, 0, out)
+            self.assertNotIn("aa=", out)
+        self.assertEqual((self.aa.calls, self.all_calls()), ([], self.per(2)))
+        self.assertEqual(read(path), old)
         self.assertEqual(sorted(self.local_of(self.projects[0])["available"]), list(VENDORS))
 
     def test_weekly_is_the_same_job(self):
         code, out = self.run_daily_here(flag="--weekly")
         self.assertEqual(code, 0, out)
-        self.assertIn("weekly: exit=0 refresh claude=ok google=ok openai=ok aa=skipped", out)
+        self.assertIn("weekly: exit=0 refresh claude=ok google=ok openai=ok", out)
         self.assertEqual(sorted(self.local_of(self.projects[1])["available"]), list(VENDORS))
 
     def test_daily_excludes_the_other_modes(self):
@@ -1047,7 +1013,7 @@ class AvailabilityNotProposedTest(CacheBase):
         sys.path.insert(0, TAGTEAM)
         import role_guard
         with mock.patch.dict(os.environ, {"TAGTEAM_STATE_DIR": self.state}):
-            self.assertIsNone(role_guard.model_update_notice({"cwd": self.tmp}))
+            self.assertFalse(any("model update" in line for line in role_guard.session_start_lines({"cwd": self.tmp}, "claude")))
         listing = mc.listing_for("openai", json.loads(read(self.cache_file("openai")))["listing"], self.models)
         self.assertIn("now_available", {c["kind"] for c in mc.compare("openai", listing, self.models, {})})
 
@@ -1056,8 +1022,8 @@ class VersionLineTest(unittest.TestCase):
     def test_the_installer_can_read_the_collector_schema(self):
         with open(os.path.join(TAGTEAM, "models_collect.py"), encoding="utf-8") as f:
             hits = re.findall(r"^COLLECTOR_SCHEMA = (\d+)$", f.read(), re.M)
-        self.assertEqual(hits, ["3"])
-        self.assertEqual(mc.COLLECTOR_SCHEMA, 3)
+        self.assertEqual(hits, ["4"])
+        self.assertEqual(mc.COLLECTOR_SCHEMA, 4)
 
     def test_the_collector_imports_only_the_standard_library_and_state(self):
         with open(os.path.join(TAGTEAM, "models_collect.py"), encoding="utf-8") as f:
@@ -1066,7 +1032,7 @@ class VersionLineTest(unittest.TestCase):
         nested = set(re.findall(r"^\s+(?:import|from) (\w+)", text, re.M))
         project_modules = {n[:-3] for n in os.listdir(TAGTEAM) if n.endswith(".py")} - {"models_collect"}
         self.assertEqual(top & project_modules, {"state"})  # what the daily job's copy in ~/.tagteam/bin/ has beside it
-        self.assertEqual(nested & project_modules, {"grading"})  # only inside a function a project's own run reaches
+        self.assertFalse(nested & project_modules)
 
 
 if __name__ == "__main__":

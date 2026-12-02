@@ -7,7 +7,6 @@ State: <main work tree>/.tagteam/ (see state.py); TAGTEAM_STATE_DIR overrides it
 Codex CLI 0.169.0 ignores exit 2 from PreToolUse hooks, so a Codex deny is JSON on stdout.
 [host: agy 1.5.10 blocks a PreToolUse hook that prints nothing; every agy path prints one JSON object, exit 0, measured 2026-11-18 / re-test after an agy update]
 """
-import datetime
 import json
 import ntpath
 import os
@@ -215,12 +214,6 @@ def session_start_lines(payload, host):
         lines = ["TAGTEAM: role=%s host=%s" % (role, host)]
     if role != "worker":  # notices for the orchestrator; a pending session may become one
         try:
-            note = model_update_notice(payload)
-        except Exception:  # fail open: a notice bug must not block a session
-            note = None
-        if note:
-            lines.append(note)
-        try:
             note = update_notice()
         except Exception:  # fail open
             note = None
@@ -254,31 +247,6 @@ def emit_lines(lines):
     sys.stdout.flush()
     buf.write(data)
     buf.flush()
-
-
-def model_update_notice(payload):
-    """One line about a pending model-list proposal, or a stale-collection warning."""
-    base = state.state_dir(payload.get("cwd"))
-    with open(os.path.join(base, "model-update.json"), encoding="utf-8") as f:
-        prop = json.load(f)
-    created = datetime.datetime.strptime(prop["created"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
-    days = (datetime.datetime.now(datetime.timezone.utc) - created).days
-    if days > 14:
-        return ("TAGTEAM: model list not collected for %d days; "
-                "check the scheduled task (install.py --schedule)." % days)
-    try:
-        with open(os.path.join(base, "model-update.applied"), encoding="utf-8") as f:
-            applied = json.load(f)["digest"]
-    except FileNotFoundError:
-        applied = None  # never applied
-    except (OSError, ValueError, KeyError, TypeError):
-        return None  # unreadable marker: stay silent
-    changes = len(prop.get("changes") or [])
-    errors = sum(1 for c in (prop.get("cli") or {}).values() if c.get("status") == "error")
-    if prop.get("digest") == applied or not (changes or errors):
-        return None
-    return ("TAGTEAM: model update proposal (%d changes, %d CLI errors, collected %s); "
-            "orchestrator: load skill model-update." % (changes, errors, prop["created"][:10]))
 
 
 UPDATE_GIT_TIMEOUT = 3  # seconds for the one git call of update_notice

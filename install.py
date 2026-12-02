@@ -49,7 +49,7 @@ class Report:
         self.items.append((state, str(path).replace("\\", "/")))
 
     def print(self):
-        for state in ("created", "backup", "updated", "kept"):
+        for state in ("created", "backup", "updated", "removed", "kept"):
             for s, p in self.items:
                 if s.split(" ")[0] == state:
                     print(f"  {s:8} {p}")
@@ -1106,7 +1106,7 @@ def ensure_ignored(rep, target, rel):
 
 def run_collector(collector, flag, fetch_timeout, timeout):
     """(ok, output) of the collector run with one write flag, against the project's own models.json."""
-    env = {k: v for k, v in os.environ.items() if k != "TAGTEAM_CONFIG_DIR"}
+    env = {k: v for k, v in os.environ.items() if k not in ("TAGTEAM_CONFIG_DIR", "TAGTEAM_AA_API_KEY")}
     try:
         p = subprocess.run([sys.executable, str(collector), flag, "--timeout", str(fetch_timeout)],
                            capture_output=True, text=True, env=env, timeout=timeout)
@@ -1115,18 +1115,80 @@ def run_collector(collector, flag, fetch_timeout, timeout):
         return False, str(exc)
 
 
-def ensure_bench(target):
-    """With an AA key and no bench.local.json yet, write it once. Never fails the install."""
-    collector = target / COLLECTOR_REL
-    if (target / BENCH_REL).exists() or not os.environ.get("TAGTEAM_AA_API_KEY", "").strip() \
-            or not collector.is_file():
-        return
-    ok, text = run_collector(collector, "--write-bench", 15, 90)
-    if ok:
-        print("  bench    " + BENCH_REL.as_posix() + " written from Artificial Analysis")
+def linked_path(target, path):
+    """Check every component, including dangling links and junctions."""
+    relative = path.relative_to(target)
+    return any((target / parent).is_symlink()
+               for parent in (relative, *relative.parents) if parent != Path(".")) or (
+        os.path.normcase(os.path.realpath(path)) != os.path.normcase(str(path)))
+
+
+def retire_bench(rep, target, source):
+    path = target / BENCH_REL
+    router = Path("harness/tagteam/route.py")
+    installed = target / ".claude/tagteam/route.py"
+    try:
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return
+        if linked_path(target, path):
+            raise OSError("path is linked")
+        expected = (source / router).read_bytes()
+        if (b"def read_model_override(" not in expected or linked_path(target, installed)
+                or not same_but_line_endings(installed.read_bytes(), expected)):
+            raise OSError("the replacement router is not installed")
+        path.unlink()
+    except OSError as exc:
+        rep.notes.append(f"warning: could not remove legacy benchmark {path} ({exc})")
     else:
-        print("warning: could not write %s (%s); run models_collect.py --write-bench later"
-              % (BENCH_REL.as_posix(), text.splitlines()[-1][:200] if text else "no output"), file=sys.stderr)
+        rep.add("removed", BENCH_REL)
+
+
+# Git blob IDs of the English model-update skill at harness/skills and the earlier harness/claude/skills path.
+RETIRED_SKILL_BLOBS = {
+    "a7cb45a5f910113bc74b6dbf94d24ea8390cbc74", "521f2c37b6cc6b56271d296b07a257bcd915143c",
+    "207c2a9f1e9b0ccffa9b1ce968288dbbd7cd4d5b", "d4e6c78ea59f1ec8bfaf7672bf597cfc549967ba",
+    "d7d2340f0426d39253117aaa343b2a008480f2b7", "da7e25833e3738bd2c12a7576a0b6bfd1724b5cc",
+    "3c4b2bad9b7847c3246d8b5e0660922e853765de", "e0a996e6862efed1f82b1a7432d9f0d163f1d3a0",
+    "ca73ff18fa6024c40454e34c3b27e9b3a7a26304", "1457f7d73fc6613ccf8a3c1d68399e8ee21b0d3f",
+    "f2d1eb95083f6dd26fb0fa7fa6fc948538e35d25", "9b613f81a0b7d144dae992b285f7492c39b29b1b",
+    "b03aa530394a2054cff36e4275f4a282a992aebc", "8ab682382688fbead0014c8ea7b6b816cfe791b5",
+    "8127d535b6a7bf46fee32a9598312e3e9cdce1bb", "aa573158772dc5a9961d3af61d4e88686886130d",
+}
+
+
+def retired_skills(target):
+    """Find retired copies and identify the standalone, byte-matching managed copies."""
+    for root in SKILL_ROOTS:
+        folder = target / root / "model-update"
+        if not (folder.exists() or folder.is_symlink()):
+            continue
+        try:
+            path = folder / "SKILL.md"
+            managed = False
+            if not linked_path(target, path) and folder.is_dir() and list(folder.iterdir()) == [path] and path.is_file():
+                data = path.read_bytes().replace(b"\r\n", b"\n")
+                blob = b"blob %d\0" % len(data) + data
+                managed = hashlib.sha1(blob, usedforsecurity=False).hexdigest() in RETIRED_SKILL_BLOBS
+        except OSError:
+            managed = False
+        yield folder, managed
+
+
+def retire_skills(rep, target):
+    for folder, managed in retired_skills(target):
+        if not managed:
+            rep.notes.append(f"warning: kept user-modified or unverified retired skill {folder}")
+            continue
+        path = folder / "SKILL.md"
+        try:
+            path.unlink()
+            folder.rmdir()
+        except OSError as exc:
+            rep.notes.append(f"warning: could not finish removing retired skill {folder} ({exc})")
+        else:
+            rep.add("removed", path.relative_to(target))
 
 
 def ensure_available(target):
@@ -1210,6 +1272,9 @@ def install(target, source):
     ensure_gitignore(rep, target)
     write_claude_settings(rep, settings, target)  # last: state.py is in place, .tagteam/ is ignored, a failure stops nothing else
     write_install_record(rep, record, target)
+    if not (h / "skills/model-update/SKILL.md").is_file():
+        retire_skills(rep, target)
+    retire_bench(rep, target, source)
     return rep
 
 
@@ -1261,7 +1326,8 @@ def skill_copy_errors(target):
     trees = {}
     for root in SKILL_ROOTS:
         base = target / root
-        trees[root] = ({f.relative_to(base).as_posix(): f.read_bytes() for f in base.rglob("*") if f.is_file()}
+        trees[root] = ({f.relative_to(base).as_posix(): f.read_bytes() for f in base.rglob("*")
+                        if f.is_file() and f.relative_to(base).parts[0] != "model-update"}
                        if base.is_dir() else None)
     if all(t is None for t in trees.values()):
         return []
@@ -1604,6 +1670,13 @@ def static_checks(target, source, host):
         if not (target / rel).is_file():
             errors.append(f"{rel} is missing; run install.py")
     errors += skill_copy_errors(target)
+    for folder, managed in retired_skills(target):
+        if managed:
+            errors.append(f"retired tagteam skill still active: {folder}; run install.py --update")
+        else:
+            warnings.append(f"user-modified or unverified retired skill was preserved: {folder}")
+    if os.path.lexists(target / BENCH_REL):
+        warnings.append(f"legacy benchmark still present: {target / BENCH_REL}; run install.py --update")
     if host == "claude":
         if not any((target / ".claude/agents").glob("*.md")):
             errors.append(".claude/agents has no agent definition; run install.py --update")
@@ -2611,6 +2684,7 @@ def task_xml_arguments(text):
 
 
 QUERY_ERRORS = (CronReadError, OSError, subprocess.SubprocessError, csv.Error, ValueError)  # a scheduler that cannot be asked
+CLI_ONLY_SCHEMA = 4
 MIN_DAILY_SCHEMA = 3  # the first collector schema with --daily (2 had --weekly and --from-cache)
 DAILY_INTERVAL = {"Hour": 9, "Minute": 0}  # macOS StartCalendarInterval: every day at 09:00
 CRON_DAILY = "0 9 * * * "  # Linux: every day at 09:00
@@ -2653,7 +2727,17 @@ class Scheduler:
                 return names_project(shlex.split(line.replace("\\%", "%")), self.target)
             except ValueError:
                 return False
-        return re.search(r"bin/models_collect\.py['\"]? --(daily|weekly)", line) is not None  # --weekly: an older install
+        try:
+            return self._machine_mode(shlex.split(line.replace("\\%", "%"))) is not None
+        except ValueError:
+            return False
+
+    def _machine_mode(self, tokens):
+        """Mode only when the job names this machine's exact shared collector path."""
+        for script, mode in zip(tokens, tokens[1:]):
+            if mode in ("--daily", "--weekly") and project_key(script) == project_key(self.argv[1]):
+                return mode
+        return None
 
     def _cron(self):
         """Read the user crontab once: (all lines, lines without the ones this task owns)."""
@@ -2713,8 +2797,7 @@ class Scheduler:
         exactly --daily or --weekly as the next argument; True for --weekly or a weekly schedule; False for --daily on the
         daily schedule; None for any other schedule (a schedule someone changed by hand is left as it is, whatever the flag).
         The time of day is not judged: a daily task moved to another hour by hand counts as current."""
-        tokens = [str(t) for t in tokens]
-        mode = next((b for a, b in zip(tokens, tokens[1:]) if re.search(r"(^|[/\\])bin[/\\]models_collect\.py$", a)), None)
+        mode = self._machine_mode(tokens)
         if mode not in ("--daily", "--weekly") or schedule not in ("daily", "weekly"):
             return None
         return mode == "--weekly" or schedule == "weekly"
@@ -2737,7 +2820,7 @@ class Scheduler:
             if not isinstance(job, dict):
                 return None
             args, interval = job.get("ProgramArguments"), job.get("StartCalendarInterval")
-            if not isinstance(args, list) or not isinstance(interval, dict):
+            if not isinstance(args, list) or len(args) != 3 or not isinstance(interval, dict):
                 return None
             return self._verdict(args, "daily" if interval == DAILY_INTERVAL else "weekly" if "Weekday" in interval else None)
         if self.plat == "linux":
@@ -2770,14 +2853,17 @@ class Scheduler:
             schedule = "daily"
         else:
             schedule = None
-        arguments = found.get("Arguments")
+        actions = found.get("Actions")
+        if actions is None or len(actions) != 1 or local(actions[0]) != "Exec":
+            return None
+        arguments = next((el for el in actions[0] if local(el) == "Arguments"), None)
         if arguments is None or not arguments.text:
             return None
         try:
             words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] == '"' else w for w in shlex.split(arguments.text, posix=False)]
         except ValueError:
             return None
-        return self._verdict(["<command>"] + words, schedule)
+        return self._verdict(["<command>"] + words, schedule) if len(words) == 2 else None
 
     def log_path(self):
         return self.thome / "weekly.log"  # the name of an older install, kept: docs and users look for it
@@ -2950,19 +3036,23 @@ class Scheduler:
             return 1
         try:
             with registry_lock(self.thome, self.dry):
+                shared = collector_schema(self.thome / "bin" / BIN_FILES[0])
+                if schema < CLI_ONLY_SCHEMA and (shared is None or shared < CLI_ONLY_SCHEMA):
+                    print("error: update tagteam in this project before scheduling CLI-only collection", file=sys.stderr)
+                    return 1
                 if not sync_bin(self.target, self.thome, self.dry):
                     return 1
                 if registry_add(self.thome, self.target, self.dry):
                     print(("  [dry-run] would list " if self.dry else "  listed ") + f"{self.target} in {registry_path(self.thome)}")
-                outdated = False
-                if not explicit:
-                    registered = self.is_registered()
-                    outdated = registered and self.is_outdated()
-                    if outdated:
-                        print(f"  note     the machine task {self.name} runs weekly or twice (an older install); registering it daily")
-                    elif registered and outdated is None:
-                        print(f"  note     the schedule of the machine task {self.name} could not be verified; it was left as it "
-                              f"is (install.py {self.target} --schedule registers it daily)")
+                registered = self.is_registered()
+                present = registered or (self.plat == "macos" and self.plist.exists())
+                outdated = present and self.is_outdated()
+                if present and outdated is None:
+                    print(f"warning: the machine task {self.name} could not be verified and was left in place",
+                          file=sys.stderr)
+                    return 1
+                if outdated and not explicit:
+                    print(f"  note     the machine task {self.name} runs weekly or twice (an older install); registering it daily")
                 if explicit or not registered or outdated:
                     if self.schedule() != 0:
                         return 1
@@ -2975,6 +3065,10 @@ class Scheduler:
         """Delete the machine task and the two collector files (not the cache, not other files). 0 when the task is gone or
         never was and the files are gone."""
         if self.owned():
+            if self.is_outdated() is None:
+                print(f"warning: the machine task {self.name} could not be verified and was left in place",
+                      file=sys.stderr)
+                return 1
             rc = getattr(self, "_del_" + self.plat)()
             print(("would remove " if self.dry else "removed ") + self.name if rc == 0
                   else "removal FAILED, still registered: " + self.name)
@@ -3006,7 +3100,7 @@ class Scheduler:
         if not mine and not own_folder and any((state / fn).exists() for fn in PROPOSAL_FILES):
             print(f"  note     no proposal of this project in the shared state folder {state}; the files there were left alone")
 
-    def unschedule(self):
+    def unschedule(self, preserve_proposals=False):
         """Policy off or --unschedule, under registry.lock: delete this project's proposal files and its older per-project
         task; when no other project is listed, delete the machine task and the collector copy; last, take the project out of
         projects.json (so a step that failed leaves the project listed and the next run tries again). With a projects.json
@@ -3014,7 +3108,8 @@ class Scheduler:
         should be gone is not."""
         try:
             with registry_lock(self.thome, self.dry):
-                self._delete_proposals()
+                if not preserve_proposals:
+                    self._delete_proposals()
                 if self.remove_legacy():
                     return 1
                 others = registry_others(self.thome, self.target)
@@ -3025,6 +3120,9 @@ class Scheduler:
                     if self.remove_task():
                         return 1
                 else:
+                    if preserve_proposals and (collector_schema(self.target / COLLECTOR_REL) or 0) >= CLI_ONLY_SCHEMA \
+                            and not sync_bin(self.target, self.thome, self.dry):
+                        return 1
                     print(f"  {others} other project(s) stay in the daily check; the machine task {self.name} stays")
                 if registry_remove(self.thome, self.target, self.dry):
                     print(("  [dry-run] would take " if self.dry else "  took ") + f"{self.target} out of {registry_path(self.thome)}")
@@ -3124,7 +3222,7 @@ def apply_model_check(target, plat, runner):
         if mode == "weekly" and sched.enable() != 0:
             print("warning: the daily model-list check could not be scheduled; install.py --schedule retries it, "
                   "and `Model list check: off` in AGENTS.md stops these attempts", file=sys.stderr)
-        elif mode == "off" and sched.traces() and sched.unschedule() != 0:
+        elif mode == "off" and sched.traces() and sched.unschedule(preserve_proposals=True) != 0:
             print(f"warning: removal of the daily model-list check failed; it may still be registered ({sched.name}); "
                   f"check the scheduler by hand, or run install.py {target} --unschedule", file=sys.stderr)
     except QUERY_ERRORS as exc:
@@ -3132,11 +3230,11 @@ def apply_model_check(target, plat, runner):
 
 
 def cache_ages(home):
-    """'claude 0d, aa 2d' for the files in <home>/cache, or 'none'."""
+    """Ages of CLI caches in <home>/cache."""
     now, parts = utc_now(), []
     cache = Path(home) / "cache"
-    for path in sorted(cache.glob("cli-*.json")) + [cache / "aa.json"]:
-        label = path.stem[4:] if path.stem.startswith("cli-") else path.stem
+    for path in sorted(cache.glob("cli-*.json")):
+        label = path.stem[4:]
         try:
             fetched = datetime.fromisoformat(str(json.loads(path.read_text(encoding="utf-8"))["fetched"]).replace("Z", "+00:00"))
             if fetched.tzinfo is None:
@@ -3158,14 +3256,18 @@ def weekly_report(target, plat, runner):
     sched = Scheduler(target, plat, runner)
     mode = model_check_mode(target)[0]
     warns = []
+    transition_verified = True
     try:
         task = sched.is_registered()
         print("weekly check: machine task " + ("registered" if task else "missing"))
         if mode == "weekly" and not task:
+            transition_verified = False
             warns.append(f"the machine task {sched.name} is missing (policy is weekly; install.py {target} --schedule registers it)")
-        outdated = sched.is_outdated() if task else False
+        present = task or (sched.plat == "macos" and sched.plist.exists())
+        outdated = sched.is_outdated() if present else False
         if outdated is None:
             print("weekly check: machine task schedule unverified")
+            transition_verified = False
         elif outdated and sched.plat == "linux" and len(sched.cron_lines()) > 1:
             warns.append(f"the crontab has {len(sched.cron_lines())} lines of the machine task {sched.name} (an older installer "
                          f"added one); install.py {target} --update keeps one daily line")
@@ -3173,23 +3275,50 @@ def weekly_report(target, plat, runner):
             warns.append(f"the machine task {sched.name} still runs weekly (an older install; install.py {target} --update or "
                          "--schedule registers it daily)")
     except QUERY_ERRORS as exc:
+        transition_verified = False
+        task = None
         print(f"weekly check: machine task unverified ({exc})")
     doc, problem = read_registry(sched.thome)
     if problem:
+        transition_verified = False
         print("weekly check: this project unverified (the registry cannot be read)")
         warns.append(f"{problem}; the next install, --update or --schedule sets it aside and starts a new one")
     else:
         listed = any(project_key(p["path"]) == project_key(target) for p in doc["projects"])
         print("weekly check: this project " + ("registered" if listed else "not registered"))
         if mode == "weekly" and not listed:
+            transition_verified = False
             warns.append(f"this project is not in {registry_path(sched.thome)} (policy is weekly; install.py {target} --schedule adds it)")
     print("weekly check: cache " + cache_ages(sched.thome))
+    installed = collector_schema(target / COLLECTOR_REL)
+    shared = collector_schema(sched.thome / "bin" / BIN_FILES[0])
+    if installed is not None and installed < CLI_ONLY_SCHEMA:
+        warns.append(f"project collector schema {installed} predates CLI-only collection (schema {CLI_ONLY_SCHEMA})")
+        transition_verified = False
+    if task and (shared is None or shared < CLI_ONLY_SCHEMA or not (sched.thome / "bin/state.py").is_file()):
+        warns.append(f"shared collector is old, missing or incomplete in {sched.thome / 'bin'}")
+        transition_verified = False
+    if sched.plat == "linux":
+        try:
+            unknown = [line for line in sched._cron()[0]
+                       if "models_collect.py" in line and not sched._owns_line(line)
+                       and not re.search(r"# tagteam-models-\S+$", line.rstrip())]
+            if unknown:
+                warns.append(f"{len(unknown)} additional collector job(s) found in the crontab; ownership unverified")
+                transition_verified = False
+        except QUERY_ERRORS:
+            transition_verified = False
     try:
         legacy = sched.count_legacy()
         if legacy:
+            transition_verified = False
             warns.append(f"{legacy} per-project task(s) left from an older install (removed when each project is updated)")
     except QUERY_ERRORS as exc:
+        transition_verified = False
         print(f"weekly check: per-project tasks of an older install unverified ({exc})")
+    if installed is not None:
+        status = "verified for recognized tasks" if transition_verified else "pending or unverified"
+        print("weekly check: CLI-only transition " + status)
     for w in warns:
         print("WARN weekly check: " + w)
 
@@ -3242,7 +3371,6 @@ def main(argv=None, runner=None, plat=None):
         print(("Updated" if a.update else "Installed") + f" tagteam in {target}")
         rep.print()
         migrate_state(target)
-        ensure_bench(target)
         ensure_available(target)
     if installed and not a.schedule:
         apply_model_check(target, plat, runner)

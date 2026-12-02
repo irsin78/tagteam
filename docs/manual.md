@@ -18,7 +18,7 @@ are in the project you installed into. Commands are written `python3`; on Window
 | [5. The router](#5-the-router) | How a model is chosen (5.1); grades; pin or hide a model (5.2); mark a quota exhausted (5.3) |
 | [6. The role hook](#6-the-role-hook) | What the hook does; fix a wrong session role |
 | [7. The launcher](#7-the-launcher) | Run a worker on another vendor; read-only limits; git check; exit codes |
-| [8. Keeping the model list current](#8-keeping-the-model-list-current) | Collect, apply (8.1), schedule (8.2) and the machine cache (8.3) for model updates |
+| [8. Keeping the model list current](#8-keeping-the-model-list-current) | CLI diagnostics, manual emergency updates (8.1), scheduling (8.2) and the machine cache (8.3) |
 | [9. When something goes wrong](#9-when-something-goes-wrong) | What a message means; recover from a broken hook (9.1) |
 | [10. Model-compensation rules](#10-model-compensation-rules) | List the rules that exist for one model's mistake |
 | [11. Developing the harness](#11-developing-the-harness) | Tests; uninstall |
@@ -59,7 +59,7 @@ installs from another copy of the repository.
 | `AGENTS.md.template` | `AGENTS.md` | the part above the `## Project policy` heading is replaced; that heading and everything below it is kept (marker rule below) |
 | `CLAUDE.md.template` | `CLAUDE.md` | created, or the line `@AGENTS.md` is appended if missing |
 
-Also kept as they are: `models.local.json`, `bench.local.json`, the machine-local `.codex/hooks.json`, and every key of
+Also kept as they are: `models.local.json`, the project-owned `models.override.json`, the machine-local `.codex/hooks.json`, and every key of
 `.agents/hooks.json` except `tagteam`.
 
 **Your hooks in `.claude/settings.json`.** Install and `--update` take out only the handlers whose command is a call of
@@ -92,7 +92,8 @@ Other things the installer does:
 | What | Behaviour |
 |---|---|
 | `models.local.json` | If missing, copied from `models.local.json.example` (no plans in it). Plans are an optional override you write yourself (section 5.2); without one, a vendor is usable when its CLI is present and its `available` list is not empty, and agy's plan is inferred from that list (section 5.1). |
-| Benchmark and available models | If `TAGTEAM_AA_API_KEY` is set and `bench.local.json` does not exist, runs `models_collect.py --write-bench` once (15 second timeout); if a vendor with a plan other than `none` has no `available` list, runs `--write-available` once. Both commands read the machine-wide cache and fetch only what is stale (section 8.3). A failure prints a warning; the install continues. |
+| Available models | If a vendor with a plan other than `none` has no `available` list, runs `models_collect.py --write-available` once. The collector uses the machine-wide CLI cache and fetches stale or missing lists (section 8.3). A failure prints a warning and the install continues. |
+| Legacy benchmark file and skill | Once the new router is installed, an update removes the target project's `.claude/tagteam/bench.local.json` and reports cleanup failures. The existing machine-wide `cache/aa.json` is preserved. Update cleans up installed copies of the retired `model-update` skill that it can verify as tagteam-owned, and reports the paths of custom or unverified copies it preserves. |
 | install record | Writes `.claude/tagteam/install.json` (committed: the template's `commit`, exact `tag` or null, `describe`, `dirty`) and `.claude/tagteam/install.local.json` (git-ignored: `checkout`, the folder that holds `install.py`; relative to the project when the checkout lies inside it, else an absolute path with `/`). The remote URL is never recorded. A template that is not a git checkout records a null commit and a warning. Installing a different commit that is known not to descend from the recorded one, or from a checkout with uncommitted changes, prints a warning and continues; reinstalling the recorded commit does not. |
 | `.gitignore` | Adds `.claude/tagteam/models.local.json`, `.claude/tagteam/bench.local.json`, `.claude/tagteam/install.local.json`, `.codex/hooks.json`, `.agents/hooks.json` and `.tagteam/`. |
 | Line endings | A file whose content differs from the new one only in `\r\n` versus `\n` (a clone with `core.autocrlf=true`) is reported `kept` and not rewritten, so `--update` makes no change that git shows. Only valid UTF-8 text without a NUL byte is compared this way; any other file is compared exactly. |
@@ -267,12 +268,12 @@ inside, and the orchestrator cannot write its mission records either. From a ter
 | `AGENTS.md` | rules; `## Project policy` is yours | yes |
 | `.claude/settings.json`, `.codex/hooks.json`, `.agents/hooks.json` | hook wiring | settings yes; both `hooks.json` files are machine-local by design (absolute guard path; git-ignored) |
 | `.claude/agents`, `.codex/agents` | worker definitions with fixed model and effort | yes |
-| `.claude/skills`, `.agents/skills` (`cycle`, `model-update`, `tagteam-update`) | orchestrator procedures, the same copy for each host | yes |
+| `.claude/skills`, `.agents/skills` (`cycle`, `tagteam-update`) | orchestrator procedures, the same copy for each host | yes |
 | `.claude/tagteam/models.json` | vendors, roles, models, grades, defaults | yes |
 | `.claude/tagteam/install.json` | the template version this project was installed from (section 1) | yes |
 | `.claude/tagteam/install.local.json` | this machine's tagteam checkout folder | no |
 | `.claude/tagteam/models.local.json` | plans, hidden models, available lists, role overrides | no |
-| `.claude/tagteam/bench.local.json` | benchmark values from Artificial Analysis | no |
+| `.claude/tagteam/models.override.json` | project-wide grade and selection-order changes relative to the installed baseline | yes, when present |
 | state folder | records below | no |
 
 The *state folder* is `<main work tree>/.tagteam/` (git-ignored), so all worktrees of one repository share it; a project
@@ -294,8 +295,9 @@ cannot keep the first role, so it denies git commit/push and delegation even for
 | `backups/settings.json.<time>` | `install.py` | the original `.claude/settings.json`, copied before the installer changed it (section 1); never deleted |
 | `exhausted.json` | `run.py`, `route.py` | quotas (pools: `claude`, `openai`, `google`, `google-partner`) temporarily used up, with `until` |
 | `runs/<id>/` | `run.py` | one launcher run (section 7) |
-| `model-update.json` | `models_collect.py` | pending proposal (section 8) |
-| `model-update.applied` | `models_collect.py --mark-applied` | digest of the last handled proposal |
+| `model-update.json` | `models_collect.py` | CLI diagnostics (section 8) |
+| `model-update-history/<digest>.json` | `models_collect.py` | previous proposal archived before CLI diagnostics replace it |
+| `model-update.applied` | older collectors | digest of the last handled legacy proposal |
 | `collect.log` | `models_collect.py` | one line per collector run |
 
 ## 3. Running a mission
@@ -481,32 +483,33 @@ to `CLAUDE_EFFORT` for the native session cap; on other hosts it does not, since
 
 agy has **two quotas**: one for Google's models and one for other companies' models. The two Claude models agy serves from another
 company are registered as `claude-opus-5-5@agy` and `claude-sonnet-5-5@agy` (`vendor` google, `maker` claude, `pool`
-`google-partner`, `cli_id` the plain id, `fallback_only` true, grades from the same Artificial Analysis measurements as the
-Claude Code entries). agy is asked for `claude-opus-5-5-high` and the like. `gpt-oss-120b` stays unregistered: its index is
-too low (High 3.8) and agy offers it at medium only.
+`google-partner`, `cli_id` the plain id, `fallback_only` true). agy is asked for `claude-opus-5-5-high` and the like.
 
-Optionally a vendor in `models.json` has `max_effort` (`low`, `medium`, `high`, `xhigh` or `max`; committed: `openai` is `high`): the
-router drops that vendor's models' cells above that effort from the candidates. A subscription quota is
-spent by effort (how long the model reasons), not by the Artificial Analysis cost per task that the pick reads, so a vendor whose
-tasks are cheap at every effort would otherwise be sent to its highest efforts. An effort you fix yourself (`roles.<role>.effort`,
-a task's `effort`) is honoured even above the limit. Any other word is a configuration error (exit 2).
+A vendor can set `max_effort` (`low`, `medium`, `high`, `xhigh` or `max`) in `models.json` to limit effort and subscription
+usage. A role or task can explicitly pin a higher effort. An unknown effort is a configuration error (exit 2).
 
-**Grades.** A grade (S, A, B, C, D) belongs to a model **at an effort** (a cell). The rules are the `grading` block of
-`models.json`, applied by `harness/tagteam/grading.py`:
+**Grades.** Grades belong to a model at a specific effort. Each model's `grades` object maps efforts to grades S through D
+or `null` for an ungraded cell. `defaults.<vendor>.<grade>` lists candidates in priority order, using strings such as
+`gpt-6.2-sol:low`. Put one candidate on each line so a Git diff shows priority changes. Keep the registry and ladder order
+when editing because routing uses both. Distributions ship this baseline in `models.json`.
 
-| Key | Meaning |
-|---|---|
-| `efforts` | the efforts a grade may pick by itself: `low`, `medium`, `high` (xhigh and max only through `--raise-effort` or an effort you fix) |
-| `floors` | minimum Artificial Analysis index per grade: S 55, A 52, B 40, C 26 (D has none) |
-| `bottom` | each maker's lowest model: `claude-haiku-5-5`, `gpt-6-luna`, `gemini-3.8-flash` |
-| `rules` | per grade: B `min_model` (claude from Opus up, openai from Sol up); C `no_bottom` and `no_efforts` (claude and openai low); D `bottom_only`, `vendors` (claude, openai) and the same `no_efforts` |
+**Project routing settings.** An optional `.claude/tagteam/models.override.json` can override grades and candidate lists
+for all supported hosts. Its fields are `schema` (currently `1`), `base_fingerprint` (the fingerprint of the installed
+baseline), `grades` (model ID → effort → grade or `null`) and `defaults` (vendor → grade → ordered list of `model:effort`
+strings). Include only the grade cells and ladders that change. An override can only reference registered models and efforts.
+The fingerprint covers routing data and meaningful order. Formatting changes alone keep it valid.
 
-A cell qualifies for a grade when its effort is in `efforts`, its index reaches the floor and the grade's rules hold (rules
-are looked up by the model's `maker`, so an `@agy` Claude follows claude's). A grade picks the qualifying cell with the lowest
-cost per task. A cell's own grade (`grades` in `models.json`, `cell_grade` in a result) is the highest grade it qualifies for,
-xhigh and max included, or `null` below every grade. `grades` and the ladders `defaults.<vendor>.<grade>` (the qualifying cells,
-the pick first) are the committed result for the last benchmark, so routing works without one. The collector proposes a change
-when a fresh index changes a cell's grade or a ladder's pick (section 8). Why: [design.md](design.md#7-grading-and-routing).
+Git can share this file across checkouts with the same baseline. A different baseline or an invalid override makes the router
+report the reason and use the distributed grades and ladders. When editing an existing override, keep its
+`base_fingerprint` and place each ladder candidate on a separate line. To create an override by hand, run this from the
+project root and use the printed fingerprint:
+
+```sh
+python -c "import json,sys; sys.path.insert(0,'.claude/tagteam'); from grading import base_fingerprint; print(base_fingerprint(json.load(open('.claude/tagteam/models.json',encoding='utf-8'))))"
+```
+
+Each host still uses its own vendor order, and each machine uses its CLI availability, plan, exhaustion and local pins.
+Review independence and effort limits continue to apply. Plan inference uses the distributed baseline.
 
 ### 5.1 How a choice is made
 
@@ -522,10 +525,8 @@ when a fresh index changes a cell's grade or a ladder's pick (section 8). Why: [
    is usable: plan not `none` and not below the model's `min_plan` (section 5.2), not hidden by `models.<id>.enabled`, and listed in a fresh `available` list (no list, or a stale one, counts as offering
    everything: section 5.2). A model marked `"candidate": true` in `models.json` is never a candidate here; only a `roles.<role>.model`
    pin can select it.
-3. **Pick order.** Cells with index and cost: the lowest cost per task, then the higher index, then `models.json` order.
-   Cells with an index but no cost only when no candidate has a cost (higher index first). Cells with no index last: in the
-   order of `defaults.<vendor>.<grade>`, then the committed grade closest to the one asked, then the weaker model at the lower
-   effort. Values come from `bench.local.json` at exactly that effort.
+3. **Pick order.** The effective `defaults.<vendor>.<grade>` ladder orders the eligible candidates. The first usable
+   candidate wins. The router uses the effective grades, the registry order and effort as fallbacks for cells outside the ladder.
 4. **Orchestrator cap.** A native Claude session may not use a model listed earlier in `models.json` than the
    orchestrator's (earlier means stronger) or a higher effort. The cap does not change the pick: such a pick is launched as a
    `run.py` command instead (`native_model_cap`). Without `--orchestrator-model` and `--orchestrator-effort` the notice adds
@@ -543,7 +544,7 @@ to the next vendor as before.
 `reason` lists what happened: `default`, `substituted:<from>→<to>` (a vendor, or the pool of a stand-in), `plan_free_last:<vendor>`,
 `author_vendor_excluded:<vendor>` (review only), `pin_other_vendor:<role>`, `exhausted_skip:<vendor>`, `cli_missing:<vendor>`, `native_model_cap`, `effort_clamped`,
 `user_override`, `agy_review_floor_A`, `override_below_floor`, `raised:grade:<from>-><to>`, `raised:effort:<from>-><to>`,
-`raise_effort_impossible`, `bench:local`, `bench:none`.
+`raise_effort_impossible`.
 
 ### 5.2 Per-machine settings: `models.local.json`
 
@@ -614,8 +615,8 @@ one JSON object with exit 0: `{"decision":"deny","reason":"tagteam: ..."}` for a
 guard has no objection (agy's permission rules then decide), `{}` for the other events. What it blocks, host by host, and
 what it cannot block: [design.md](design.md#5-enforcement).
 
-At session start it prints `TAGTEAM: role=<role> host=<host>`, and for an orchestrator one more line when a model-update
-proposal is waiting (section 8), then the task lines and the role pin lines of `models.local.json` (section 5.2). On agy the role is not known at session start (`role=pending`): the first model call of the
+At session start it prints `TAGTEAM: role=<role> host=<host>`, then the task lines and the role pin lines of
+`models.local.json` (section 5.2). On agy the role is not known at session start (`role=pending`): the first model call of the
 conversation decides it, and that first call is final. A line starting with `HARNESS ROLE: DELEGATE` makes a worker; so does an
 empty input (an agy subagent starts that way) and `HARNESS_DELEGATE_RUN=1`; anything else is the orchestrator. A leading
 slash command such as `/plan ` is ignored when looking for the marker, on every host. The role `unresolved` (agy only) means
@@ -695,9 +696,8 @@ the named machine-local files and the link markers are still compared (the paths
   (...)` line. The cause may be the worker or any other process in
   this checkout, **the orchestrator included**: do not edit the control plane yourself while a worker runs.
 - A setting file that changed, or a hook file changed in a `--read-only` run, only gives a `WARNING:` line. Setting files
-  change when the host writes an "always allow" approval, or when someone runs the collector with `--write-available` or
-  `--write-bench` (the installer does it too); the scheduled daily run writes a proposal under the state folder and the `available` lists of
-  `models.local.json`, none of the other files. A read-only run that changed another
+  change when the host writes an "always allow" approval, or when the collector updates the `available` lists in
+  `models.local.json`. The scheduled daily run also writes CLI diagnostics under the state folder. A read-only run that changed another
   control-plane path gets `ERROR` if the git check also saw a write (`wrote_files`, exit 8), else a `WARNING`; it never
   gets exit 10.
 - In a linked worktree the main checkout is compared as well, and a change there only warns (it may be someone else's).
@@ -795,56 +795,50 @@ normal question: the status stays `ok`, and that line is repeated in the report 
 
 ## 8. Keeping the model list current
 
-Vendors rename and add models often. The collector (no language model) asks each CLI what it offers; a skill applies the
-result. Benchmark scores and prices come from the free Data API of [Artificial Analysis](https://artificialanalysis.ai/);
-its terms require crediting it wherever the data is shown or shared. The values stay in the machine-local
-`bench.local.json` (its `source` field names them) and are not part of this repository.
+The collector refreshes CLI availability for the registered models. The router takes grades and pick order from the
+distributed model file and any compatible project override.
 
-    python3 .claude/tagteam/models_collect.py [--project DIR] [--timeout 60] [--refresh] [--mark-applied]
-    python3 .claude/tagteam/models_collect.py --write-bench [--timeout 60] [--refresh]
+    python3 .claude/tagteam/models_collect.py [--project DIR] [--timeout 60] [--refresh]
     python3 .claude/tagteam/models_collect.py --write-available [--timeout 60] [--refresh]
     python3 .claude/tagteam/models_collect.py --from-cache [--project DIR]
     python3 ~/.tagteam/bin/models_collect.py --daily [--timeout 60]
 
-Network results (the vendor CLI lists and the Artificial Analysis rows) are kept once per machine in `~/.tagteam/cache/`
-and shared by every project; section 8.3 has the layout and the rules. The first three commands (a manual run) read that
-cache and fetch only what is older than 6 days or missing; `--refresh` fetches regardless of age. Each prints a line such as
-`cache: claude 0d, google 0d, openai 0d, aa 2d`.
+The collector asks `codex debug models`, `agy models` and `claude -p /model`. Claude Code lists model families, so its
+availability is tracked per family. A normal run reads the shared CLI cache and fetches stale or missing lists.
+`--refresh` fetches regardless of age. `--from-cache` uses only cached CLI results. `--write-available` updates
+`models.local.json` for vendors whose results pass validation. The legacy `--weekly` flag runs the same job as `--daily`.
 
-- Without flags it takes the model lists of `codex debug models`, `agy models` and `claude -p /model` (Claude Code lists
-  model families only, so Claude availability is per family), compares them with this project's `models.json`, and writes
-  `model-update.json` in the state folder. It never edits `models.json`. Exit: 0 collected; 1 some vendor failed or was
-  missing, or the benchmark data failed to load (even when every CLI answered); 2 usage or configuration error; 3 every
-  vendor CLI failed.
-- With `TAGTEAM_AA_API_KEY` set it refreshes the free Artificial Analysis list when its cache is stale (at most 10 pages
-  per fetch, daily quota); without a key it uses the cache as it is, whatever its age, and writes nothing to it. Either way
-  the benchmark changes go into the proposal. The key is never written to a file or printed (section 8.3).
-- `--write-bench` writes `bench.local.json` for every registered model and effort that has a value, keeping entries from
-  other sources; with neither a key nor an Artificial Analysis cache it writes nothing and exits 0. `--write-available`
-  writes the `available` lists into `models.local.json` for the vendors whose list is available. `--mark-applied` records
-  the current proposal as handled.
-- `--from-cache` writes the same proposal from the cache alone and never touches the network, whatever the cache's age. A
-  vendor with no cache is reported `error` with the detail `no cache`; with no Artificial Analysis cache `bench` is
-  `skipped`, with one `ok` plus `cached_at`. The daily task runs this for each project, and then also writes `available` for
-  the vendors it names in `TAGTEAM_WRITE_AVAILABLE` (the ones it refreshed); without that variable `models.local.json` is
-  not touched.
-- `--daily` is the machine task's command (section 8.2); `--weekly` does the same, for a task registered before `--daily`.
+Collector diagnostics are written to `model-update.json` under the project state folder. They list CLI statuses and
+model list differences, such as new CLI models or missing registered ones. Exit codes are 0 for success, 1 for a partial failure,
+2 for usage or configuration errors, and 3 when every vendor CLI refresh fails.
 
-Change kinds in a proposal: `new_model`, `efforts_dropped`, `missing_registered`, `bench_changed`, `bench_added`,
-`grade_changed` (a cell's grade under the `grading` rules differs from `grades`) and `pick_changed` (a vendor's grade picks
-another cell than the first entry of `defaults.<vendor>.<grade>`; it carries `old`, `new` and the whole new `ladder`). The
-collector computes both with `grading.py`, imported only in a project's own run: the daily job's copy in `~/.tagteam/bin/`
-computes no grades. List changes (a registered model now offered or no longer offered) are not proposed: the daily job writes
-the lists, and a proposal whose only difference would be a list is not announced.
+### 8.1 Manual emergency update of project routing
 
-### 8.1 Applying a proposal
+Use this update when you need to revise the grades or selection order in an installed project before a new baseline is
+available from tagteam. It uses the [Artificial Analysis Data API](https://artificialanalysis.ai/) for the registered model
+and effort pairs. The same Python command works across supported hosts.
 
-When a proposal is waiting, the next orchestrator session starts with `TAGTEAM: model update proposal (...)`. The
-orchestrator then loads the skill `model-update` ([SKILL.md](../harness/skills/model-update/SKILL.md)): it records
-the route table before and after, refreshes benchmark values, registers new models (as `candidate: true` until a probe and
-two agreeing sources allow a route change), holds deletions and default-route changes that lack evidence, commits
-`models.json` only if it changed, and marks the proposal applied. Workers never apply a proposal. A proposal older than 14
-days makes the start line warn that collection stopped; check the scheduled task.
+Get an Artificial Analysis API key and set `TAGTEAM_AA_API_KEY` in the terminal where you will run the command. In
+PowerShell use `$env:TAGTEAM_AA_API_KEY = '<key>'`. In a POSIX shell use `export TAGTEAM_AA_API_KEY='<key>'`.
+From the installed project's root run:
+
+    python .claude/tagteam/update_models_from_aa.py
+
+Use `python3` if that is your Python executable. The script validates the response and shows the project, the routing
+changes and the file to review. It writes only the computed grades and selection order to
+`.claude/tagteam/models.override.json`. Missing measurements for individual cells fall back to the distributed baseline.
+An invalid or incomplete response, including a response with no matching measurements, leaves the current settings in place.
+The script reads the key from its environment and keeps the source measurements in memory. Check the data provider's terms
+before publishing settings derived from its data.
+
+Check `git status --short -- .claude/tagteam/models.override.json` and
+`git diff -- .claude/tagteam/models.override.json`. For a new file, inspect its contents or stage it and check
+`git diff --cached -- .claude/tagteam/models.override.json`. Commit the override on its own to share it through the
+project's Git repository. The router reads the override immediately in the current checkout. Other checkouts apply that
+same override when they have the matching baseline. See [section 5](#5-the-router) for the file format.
+
+To undo before committing, restore the previous contents or remove the override if the command created it. After
+committing, use `git revert <update-commit>` to restore the previous routing settings.
 
 ### 8.2 Scheduling
 
@@ -854,16 +848,9 @@ days makes the start line warn that collection stopped; check the scheduled task
 There is **one daily task per machine**, not one per project: every day at 09:00, running
 `<python> ~/.tagteam/bin/models_collect.py --daily` in the folder `~/.tagteam/`. Its name is fixed: `tagteam-models`
 (Windows Task Scheduler), the launchd agent `net.tagteam.models` (macOS, `~/Library/LaunchAgents/net.tagteam.models.plist`),
-or a crontab line ending in `# tagteam-models` (Linux). One run refreshes every CLI list once (one listing per CLI) and the
-Artificial Analysis cache only when it is older than 6 days and the key is set (at most 10 pages; so about once a week), then
-runs each registered project's own collector with `--from-cache`, with no further network call (section 8.3): every project
-gets its own `model-update.json` from its own `models.json`, and the `available` lists in its `models.local.json` are
-replaced, with `checked` set to the day, for each vendor whose CLI list was refreshed in this run. A vendor whose refresh
-failed keeps its previous list; a vendor with plan `none` gets none. A task registered weekly by an older install is
-replaced by the daily one on the next install, `--update` or `--schedule`, and `--check` reports it until then. On Linux an
-older tagteam installer run from another project on the same machine may add a second, weekly crontab line for the same
-collector until a current installer runs again; that is harmless (the same job, run twice on that day), and the next current
-install leaves one line.
+or a crontab line ending in `# tagteam-models` (Linux). A run refreshes each CLI list once, then updates the validated
+`available` lists for registered projects. A vendor whose refresh failed keeps its previous list. A vendor with plan
+`none` is excluded. An update replaces a recognized older weekly task and reports older or unverified tasks that remain.
 The daily job writes a list only when it looks like a real answer: a CLI reply with no valid model id is a failed refresh
 (cache and lists stay; a header row is not an id), and a list that names no id `models.json` knows for that vendor (a
 registered model at one of its efforts, stand-ins included, or a built-in orchestrator id) is held whatever came before: the
@@ -876,6 +863,8 @@ Install, `--update` and `--schedule` (policy `weekly`) do four things, all under
    project's `COLLECTOR_SCHEMA` is not lower than the copy's. A project with an older collector never puts an older copy
    back; the installer says so and leaves the copy. A project whose collector is older than schema 3 (no `--daily`) is refused
    with an error, and its own older task is left as it is.
+   If the shared collector was removed when the last project was unregistered, run scheduling with the current installer.
+   An older installer predating schema 4 can recreate an older collector when there is no shared copy.
 2. List the project in `~/.tagteam/projects.json`.
 3. Register the machine task when it is missing (`--schedule` registers it again).
 4. Remove this project's own task from an older install (`tagteam-models-<8 hex digits>`, `net.tagteam.tagteam-models-<8
@@ -883,19 +872,15 @@ Install, `--update` and `--schedule` (policy `weekly`) do four things, all under
    only when that task names this project. Other projects' older tasks are not touched; each goes when its project is
    updated.
 
-Policy `off` and `--unschedule` take the project out of `projects.json`, delete its `model-update.json`,
-`model-update.applied` and `model-update.log`, and delete its own older task. When no other project is listed they also
-delete the machine task and `~/.tagteam/bin/`; the cache stays. If `projects.json` cannot be read, the machine task and the
+Policy `off` and `--unschedule` take the project out of `projects.json` and delete its own older task. Explicit
+`--unschedule` also deletes the project's own `model-update.json`, `model-update.applied` and `model-update.log`.
+When no other project is listed they delete the machine task and `~/.tagteam/bin/`. The cache stays. If `projects.json` cannot be read, the machine task and the
 copy stay, because other projects may depend on them. An unreadable `projects.json` found by install is moved aside as
 `projects.json.corrupt` and a new one is started. `--dry-run` prints what would be done and changes nothing (on Linux the
 crontab line, as `  crontab  <line>`). Setting `TAGTEAM_SKIP_SCHEDULER` (to anything) makes install and `--update` leave
 the scheduler alone (CI, tests). `--check` reports the state (section 1.1).
 
-The key: the Windows task reads the user's environment, so set `TAGTEAM_AA_API_KEY` as a user-level variable if you want
-benchmark data. launchd (a plist is a plain file) and cron do not get the key. With no key the daily run refreshes the CLI
-lists only and leaves the Artificial Analysis cache as it is; a manual run that has the key (`models_collect.py --refresh`
-or `--write-bench`) fills that cache, and every project then reads it, the next daily run included. Per-platform details:
-[platform/](platform/windows.md).
+All platforms run the same CLI-only job. It leaves any legacy machine-wide `cache/aa.json` in place.
 
 On macOS and Linux a launchd or cron job gets only `/usr/bin:/bin:/usr/sbin:/sbin`, so the installer gives the job its own
 `PATH`: the folders of the CLIs, of the runtime a CLI script needs (for example `node`), of the Python that runs the
@@ -915,18 +900,14 @@ that folder and is made absolute once at the start of a run.
 | Entry | Meaning |
 |---|---|
 | `cache/cli-<vendor>.json` | the vendor CLI's own list, its `--version` and the time fetched. Claude's is the list of model families; each project maps them to its ids |
-| `cache/aa.json` | the Artificial Analysis rows, `index_version`, the remaining-quota header and the time fetched |
 | `cache/attempts.json` | the last attempt of each item with its time and result, failures included |
 | `projects.json` | the registered projects: path, time added, and the last daily result (`at`, `exit`) |
 | `bin/` | the collector copy the machine task runs: `models_collect.py` and `state.py`, nothing else |
 | `refresh.lock`, `registry.lock` | lock files (below); never deleted |
 | `weekly.log` | one line per daily refresh and per project, plus the job's own output on macOS and Linux (the name predates the daily job) |
 
-- **Freshness.** A cache file written less than 6 days ago is fresh and is used without any network call (CLI lists and
-  Artificial Analysis are judged one by one). A stale or missing one is fetched again; a fetch that fails keeps the old file,
-  and a cache that cannot be written counts as a failed fetch. The daily run refreshes every CLI list, fresh or not, and
-  Artificial Analysis only when stale (the log then says `aa=fresh`; `aa=skipped` without a key).
-  `--refresh` does the same for a manual run.
+- **Freshness.** CLI cache files written less than 6 days ago are fresh. A stale or missing list is fetched again. A
+  failed refresh keeps the old list. The daily job and a manual run with `--refresh` fetch CLI lists regardless of age.
 - **One fetch at a time.** A refresh holds an OS advisory lock on `refresh.lock` (`flock`, `msvcrt.locking`), so two
   sessions that start together fetch once; the other waits up to 5 minutes (polling every 5 seconds) and then reads the cache.
   The lock is released by the operating system when its process ends, however it ends. Every attempt is recorded in
@@ -936,16 +917,9 @@ that folder and is made absolute once at the start of a run.
 - **Machine-level only.** The refresh looks the CLIs up by their default names on PATH (`claude`, `codex`, `agy`) and runs
   them in `~/.tagteam/`; no project's `models.json` decides what is cached. A project's comparison, registration and
   `plans` stay its own.
-- **The key.** Only a process that has `TAGTEAM_AA_API_KEY` fetches Artificial Analysis data; a run without it never writes or
-  deletes `aa.json`. The key is never stored: it is removed from the environment of every child process (the CLIs, the
-  project collectors) and replaced by `***` in everything the collector writes or prints (cache, proposal, logs).
-- **`--daily`** (and `--weekly`, the same). Refreshes as above, then for each project in `projects.json` runs
-  `<python> <project>/.claude/tagteam/models_collect.py --from-cache --project <project>` (120 seconds each, the environment
-  without the key and without `TAGTEAM_CONFIG_DIR` and `TAGTEAM_STATE_DIR`, so each project writes into its own folders, with
-  the absolute `TAGTEAM_HOME` and with `TAGTEAM_WRITE_AVAILABLE`, the vendors refreshed in this run).
-  A project collector older than schema 3 ignores that variable and writes no `available` lists. A project whose folder or collector is gone is removed from the
-  list and the log says so. Each project's result is written back to `projects.json` as `last`. Exit: 0; 1 some refresh or a
-  project failed; 3 every refresh failed.
+- **`--daily`** (and `--weekly`) refreshes the CLI cache, then passes CLI results to each registered project's
+  collector. For projects with an older collector, the current machine copy refreshes availability and preserves the older project's
+  proposal. The job logs each project's result and updates the registry.
 
 ## 9. When something goes wrong
 

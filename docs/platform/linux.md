@@ -52,18 +52,16 @@ Compare [macOS](macos.md).
 - After `--schedule`, `crontab -l` shows the existing lines plus
   `0 9 * * * cd ~/.tagteam && PATH=<job path> /usr/bin/python3 ~/.tagteam/bin/models_collect.py --daily >> ~/.tagteam/weekly.log 2>&1 # tagteam-models`
   (with the real paths): the `PATH=` is what lets cron find the CLIs. The line runs the collector copy in `~/.tagteam/bin/`
-  (`TAGTEAM_HOME` moves the folder); it refreshes the shared cache and writes each registered project's `model-update.json` and `available` lists.
+  (`TAGTEAM_HOME` moves the folder); it refreshes the shared CLI cache and applies validated availability to registered projects.
   `--unschedule` on the last registered project (or policy `off`) removes only that line and `~/.tagteam/bin/`; a project's own
   older line, `# tagteam-models-<8 hex>`, is removed when that project is updated or unscheduled, and `--check` counts the ones left.
 - Cron mails a job's output, and a server without a mail system would lose it, so the line redirects to
-  `~/.tagteam/weekly.log`, and the folder is created when the job is registered. `TAGTEAM_AA_API_KEY` is not passed to the job;
-  put it in the crontab if you want benchmark data, or run `models_collect.py --refresh` with the key by hand: every project
-  reads the Artificial Analysis cache that run fills.
+  `~/.tagteam/weekly.log`, and the folder is created when the job is registered.
 - Without `crontab` on PATH, `--schedule` prints `error: cannot read the crontab (crontab -l: ... No such file or directory:
   'crontab'); nothing was changed` and exits 1.
 - Unconfirmed: a run of the machine line through real cron (the earlier per-project line was run with cron's minimal
   environment, `env -i HOME=... SHELL=/bin/sh sh -c`, and worked); cron does not repeat a missed run (a machine that is off at 09:00 skips that day; after 3 days the router treats the lists as
-  unknown, and the session-start line warns after 14 days without a proposal).
+  unknown).
 
 ## State folder
 

@@ -101,10 +101,8 @@ Headless `-p` runs. [host: agy 1.5.9 and 1.5.10 Windows, measured 2026-11-18 / r
   (`schtasks /Query /FO CSV`).
 - If registration through the XML file fails, the installer falls back to a plain daily task and says that missed runs
   will not be re-run.
-- The task reads **user-level** environment variables (confirmed), so `setx TAGTEAM_AA_API_KEY <key>` is enough; open a
-  new terminal afterwards because `setx` does not change the current one. The key is never stored by tagteam: the collector
-  leaves it out of the environment of the CLIs and of each project's collector, and blanks it in everything it writes. The one
-  daily run fetches the Artificial Analysis data once for all projects, when that cache is older than 6 days.
+- The daily job refreshes shared CLI lists and applies validated availability to registered projects. Existing legacy
+  tasks that could not be verified are reported by the installer.
 - A `python.exe` console window appears briefly when the task runs (harmless; hiding it is unconfirmed). The task runs the
   Python that was current at `--schedule` time (its absolute path is stored): run `--schedule` again after upgrading or
   moving Python. The log is `%USERPROFILE%\.tagteam\weekly.log`, written by the collector itself.

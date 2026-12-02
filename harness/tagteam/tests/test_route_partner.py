@@ -41,13 +41,13 @@ class RegistryTest(PartnerBase):
             m = data["models"][mid]
             self.assertEqual((m["vendor"], m["maker"], m["pool"], m["cli_id"], m["fallback_only"]),
                              ("google", "claude", "google-partner", mid.split("@")[0], True))
-            self.assertEqual((m["aa_slug"], m["grades"]), (mid.split("@")[0], vendor_grades))
+            self.assertEqual(m["grades"], vendor_grades)
             # the same grades as the Claude Code entry of the same model at the shared efforts
             twin = data["models"][mid.split("@")[0]]["grades"]
             self.assertTrue(all(twin[e] == g for e, g in m["grades"].items()), mid)
         for gone in ("claude-opus-5-5", "claude-sonnet-5-5"):
             self.assertNotIn(gone, data["unregistered"]["google"])
-        self.assertEqual(data["unregistered"]["google"]["gpt-oss-120b"], "AA index too low (High 3.8); agy offers medium only")
+        self.assertEqual(data["unregistered"]["google"]["gpt-oss-120b"], "below the routing grade at the efforts offered")
 
     def test_resolvers(self):
         m = shipped()["models"]
@@ -228,11 +228,11 @@ class SubstituteTest(PartnerBase):
         self.assertPick(self.route("implement", host="agy"), "gpt-6.2-sol", "low")  # B starts at Opus: Sonnet is no stand-in
         self.assertPick(self.route("read", host="agy"), "claude-sonnet-5-5@agy", "medium")
 
-    def test_bench_orders_the_partner_candidates(self):
+    def test_override_orders_the_partner_candidates_after_exhaustion(self):
         self.exh("google")
-        self.bench({"claude-opus-5-5@agy": [self.b("index", 70, "low"), self.b("cost_per_task", 1.0, "low")],
-                    "claude-sonnet-5-5@agy": [self.b("index", 60, "medium"), self.b("cost_per_task", 0.5, "medium")]})
-        self.assertPick(self.route("implement", host="agy"), "claude-opus-5-5@agy", "low")
+        mid = "claude-opus-5-5@agy"
+        self.override(grades={mid: {"low": "S"}}, defaults={"google": {"B": [mid + ":low"]}})
+        self.assertPick(self.route("implement", host="agy"), mid, "low")
 
     def test_a_vendor_pin_never_picks_a_partner_without_exhaustion(self):
         self.local({"roles": {"implement": {"vendor": "google", "hosts": ["claude-desktop"]}}})  # another vendor: hosts needed

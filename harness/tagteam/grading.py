@@ -1,179 +1,118 @@
-"""Grade ladder: which (model, effort) cells qualify for a grade, which one a grade picks, and a cell's own grade.
+"""Read source-independent routing grades and candidate order."""
 
-Pure functions over the models.json dict and Artificial Analysis values; route.py and models_collect.py import them.
-
-models.json `grading`:
-  efforts  the efforts a grade may pick by itself (xhigh and max only by a raise or a user pin)
-  floors   minimum AA index per grade (D has none)
-  bottom   each maker's lowest model
-  rules    per grade: min_model {maker: model} (that model or one listed before it), no_bottom (not the bottom model),
-           bottom_only (only the bottom model), vendors (makers that have the grade), no_efforts {maker: [efforts]}
-
-Rules are looked up by the model's maker, so a fallback_only partner (agy's Claude models) follows its maker's rules; its
-`cli_id` names the registered model it stands for. A cell with no AA index is judged by its committed models.json grade.
-
-Pick for a grade: among the eligible cells, the lowest AA cost_per_task; ties: higher index, then models.json order.
-Cells whose cost is unknown only when no eligible cell has one (higher index first, then models.json order), and cells with
-no index last: in the order of the vendor's defaults ladder, then the committed grade closest to the requested one, then the
-weaker model (later in models.json, likely cheaper) at the lower effort.
-"""
+import hashlib
+import json
+import re
+from copy import deepcopy
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-GRADE_ORDER = ("S", "A", "B", "C", "D")  # highest first
+GRADE_ORDER = ("S", "A", "B", "C", "D")
 DEFAULT_EFFORTS = ("low", "medium", "high")
+OVERRIDE_FILE = "models.override.json"
 
 
 def rank(grade):
-    """Higher is stronger: D 0 .. S 4; an unknown or missing grade -1."""
+    """Higher is stronger: D 0 .. S 4. An unknown or missing grade is -1."""
     return len(GRADE_ORDER) - 1 - GRADE_ORDER.index(grade) if grade in GRADE_ORDER else -1
 
 
-def settings(models):
-    return models.get("grading") or {}
+def cell_grade(models, mid, effort):
+    return models["models"][mid]["grades"].get(effort)
 
 
-def maker(models, mid):
-    m = models["models"][mid]
-    return m.get("maker") or m["vendor"]
-
-
-def base_id(models, mid):
-    """The registered model a cell stands for: a partner's cli_id when that is registered, else the id itself."""
-    cli = models["models"][mid].get("cli_id")
-    return cli if cli in models["models"] else mid
-
-
-def at_least(models, mid, ref):
-    """True when `mid` (by its base id) is `ref` or listed before it in models.json (stronger)."""
-    order = list(models["models"])
-    base = base_id(models, mid)
-    return ref in order and base in order and order.index(base) <= order.index(ref)
-
-
-def aa_value(entries, metric, effort):
-    """The Artificial Analysis value of one metric at exactly this effort from a bench.local.json model list, else None."""
-    for b in entries or []:
-        if isinstance(b, dict) and b.get("source") == "artificial_analysis" and b.get("metric") == metric \
-                and b.get("effort") == effort and isinstance(b.get("value"), (int, float)) \
-                and not isinstance(b.get("value"), bool):
-            return b["value"]
-    return None
-
-
-def cell_values(bench, mid, effort):
-    """(index, cost_per_task) of a cell from bench.local.json `models` ({model id: [entries]}); None where unknown."""
-    entries = (bench or {}).get(mid)
-    return aa_value(entries, "index", effort), aa_value(entries, "cost_per_task", effort)
-
-
-def eligible(models, mid, effort, grade, index=None, any_effort=False):
-    """True when the cell qualifies for `grade`. any_effort=True skips the `efforts` restriction (a user's or a raise's)."""
-    g = settings(models)
-    if grade not in GRADE_ORDER:
+def eligible(models, mid, effort, grade, any_effort=False):
+    if grade not in GRADE_ORDER or rank(cell_grade(models, mid, effort)) < rank(grade):
         return False
-    if not any_effort and effort not in g.get("efforts", DEFAULT_EFFORTS):
-        return False
-    model = models["models"][mid]
-    if index is None:
-        if rank((model.get("grades") or {}).get(effort)) < rank(grade):
-            return False
-    else:
-        floor = (g.get("floors") or {}).get(grade)
-        if floor is not None and index < floor:
-            return False
-    rule = (g.get("rules") or {}).get(grade) or {}
-    who = maker(models, mid)
-    if "vendors" in rule and who not in rule["vendors"]:
-        return False
-    if effort in ((rule.get("no_efforts") or {}).get(who) or []):
-        return False
-    bottom = (g.get("bottom") or {}).get(who) == base_id(models, mid)
-    if (rule.get("no_bottom") and bottom) or (rule.get("bottom_only") and not bottom):
-        return False
-    floor_model = (rule.get("min_model") or {}).get(who)
-    return not floor_model or at_least(models, mid, floor_model)
-
-
-def cell_grade(models, mid, effort, index=None):
-    """The highest grade the cell qualifies for (efforts outside `efforts` included), else None. No index: the committed grade."""
-    if index is None:
-        return (models["models"][mid].get("grades") or {}).get(effort)
-    for grade in GRADE_ORDER:
-        if eligible(models, mid, effort, grade, index, any_effort=True):
-            return grade
-    return None
+    policy = models.get("grading", {})
+    return (any_effort or effort in policy.get("efforts", DEFAULT_EFFORTS)) and (
+        "%s:%s" % (mid, effort) not in policy.get("excluded", {}).get(grade, []))
 
 
 def ladder(models, vendor, grade):
-    """The committed defaults[vendor][grade] as (model, effort) pairs, registered models only."""
-    out = []
-    for entry in ((models.get("defaults") or {}).get(vendor) or {}).get(grade) or []:
-        mid, _, effort = str(entry).rpartition(":")
-        if mid in models["models"]:
-            out.append((mid, effort))
-    return out
+    """The defaults[vendor][grade] ladder as (model, effort) pairs."""
+    entries = models.get("defaults", {}).get(vendor, {}).get(grade, [])
+    return [tuple(entry.rsplit(":", 1)) for entry in entries]
 
 
-def pick(models, cells, grade, values, order_hint=(), any_effort=False):
-    """The cell a grade picks among `cells` [(model, effort)], or None.
-
-    values: {(model, effort): (index, cost)}; a missing cell counts as unknown. order_hint: (model, effort) pairs (the
-    defaults ladder) that order the cells with no index."""
+def pick(models, cells, grade, order_hint=(), any_effort=False):
+    """Pick a usable cell from the ladder, then the closest grade, weaker model and lower effort."""
     order = {mid: i for i, mid in enumerate(models["models"])}
-    hint = {c: i for i, c in enumerate(order_hint)}
-    costed, indexed, unknown = [], [], []
-    for c in dict.fromkeys(tuple(c) for c in cells):
-        mid, effort = c
-        idx, cost = values.get(c, (None, None))
-        if not eligible(models, mid, effort, grade, idx, any_effort):
-            continue
-        pos = order.get(mid, len(order))
-        step = EFFORTS.index(effort) if effort in EFFORTS else len(EFFORTS)
-        if idx is not None and cost is not None:
-            costed.append(((cost, -idx, pos, step), c))
-        elif idx is not None:
-            indexed.append(((-idx, pos, step), c))
-        else:
-            above = rank((models["models"][mid].get("grades") or {}).get(effort)) - rank(grade)
-            unknown.append(((hint.get(c, len(hint)), above, -pos, step), c))
-    for tier in (costed, indexed, unknown):
-        if tier:
-            return min(tier)[1]
-    return None
+    hint = {cell: i for i, cell in enumerate(dict.fromkeys(order_hint))}
+    candidates = [c for c in cells if eligible(models, *c, grade, any_effort)]
+    return min(candidates, default=None, key=lambda c: (
+        hint.get(c, len(hint)), rank(cell_grade(models, *c)), -order[c[0]], EFFORTS.index(c[1])))
 
 
-def vendor_cells(models, vendor):
-    """Every registered (model, effort) whose vendor is `vendor` (fallback_only partners included, candidates not)."""
-    return [(mid, e) for mid, m in models["models"].items() if m["vendor"] == vendor and not m.get("candidate")
-            for e in EFFORTS if e in (m.get("grades") or {})]
+def base_fingerprint(models):
+    """Hash routing settings, preserving the order of model and vendor registrations and arrays."""
+    keys = ("schema", "grading", "vendors", "hosts", "roles", "defaults", "orchestrators", "models")
+    data = {key: models[key] for key in keys if key in models}
+    for key in ("vendors", "models"):
+        data[key] = list(data[key].items())
+    payload = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
-def bench_ladder(models, bench, vendor, grade):
-    """Every cell of the vendor eligible for the grade, best pick first (the defaults ladder computed from a bench)."""
-    cells = vendor_cells(models, vendor)
-    values = {c: cell_values(bench, *c) for c in cells}
-    out = []
-    while True:
-        best = pick(models, [c for c in cells if c not in out], grade, values, ladder(models, vendor, grade))
-        if best is None:
-            return out
-        out.append(best)
+def validate_override_shape(override):
+    if not isinstance(override, dict):
+        raise ValueError("expected a JSON object")
+    unknown = override.keys() - {"schema", "base_fingerprint", "grades", "defaults"}
+    if unknown:
+        raise ValueError("unknown field %s" % sorted(unknown)[0])
+    if type(override.get("schema")) is not int or override["schema"] != 1:
+        raise ValueError("schema must be 1")
+    fingerprint = override.get("base_fingerprint")
+    if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+        raise ValueError("base_fingerprint must be a SHA-256 hex digest")
+    for field in ("grades", "defaults"):
+        if not isinstance(override.get(field, {}), dict):
+            raise ValueError("%s must be an object" % field)
+    for mid, grades in override.get("grades", {}).items():
+        if not mid or not isinstance(grades, dict):
+            raise ValueError("grades.%s must map efforts to grades" % mid)
+        for effort, grade in grades.items():
+            if effort not in EFFORTS or (grade is not None and grade not in GRADE_ORDER):
+                raise ValueError("invalid grades.%s.%s" % (mid, effort))
+    for vendor, ladders in override.get("defaults", {}).items():
+        if not vendor or not isinstance(ladders, dict):
+            raise ValueError("defaults.%s must map grades to ladders" % vendor)
+        for grade, entries in ladders.items():
+            field = "defaults.%s.%s" % (vendor, grade)
+            if grade not in GRADE_ORDER or not isinstance(entries, list):
+                raise ValueError("%s must name a grade and contain a candidate array" % field)
+            for entry in entries:
+                mid, _, effort = entry.rpartition(":") if isinstance(entry, str) else ("", "", "")
+                if not mid or effort not in EFFORTS:
+                    raise ValueError("%s has invalid candidate %r" % (field, entry))
+            if len(set(entries)) != len(entries):
+                raise ValueError("%s contains a duplicate candidate" % field)
 
 
-def bench_grades(models, bench):
-    """{model: {effort: grade}} for every registered cell: computed where the bench has an index, else the committed grade."""
-    return {mid: {e: cell_grade(models, mid, e, cell_values(bench, mid, e)[0]) for e in EFFORTS if e in (m.get("grades") or {})}
-            for mid, m in models["models"].items()}
+def apply_override(models, override):
+    """Return patched routing data after validating every field against the installed base."""
+    validate_override_shape(override)
+    if override["base_fingerprint"] != base_fingerprint(models):
+        raise ValueError("base_fingerprint does not match installed models.json")
+    effective = deepcopy(models)
+    for mid, grades in override.get("grades", {}).items():
+        if mid not in models["models"]:
+            raise ValueError("grades.%s must name a registered model" % mid)
+        available = effective["models"][mid]["grades"]
+        for effort, grade in grades.items():
+            if effort not in available:
+                raise ValueError("invalid grades.%s.%s" % (mid, effort))
+            available[effort] = grade
 
-
-def bench_picks(models, bench):
-    """{vendor: {grade: "model:effort"}}: what each vendor's grade picks from a bench (no availability, plan or exhaustion)."""
-    out = {}
-    for vendor in models.get("vendors") or {}:
-        cells = [c for c in vendor_cells(models, vendor) if not models["models"][c[0]].get("fallback_only")]
-        values = {c: cell_values(bench, *c) for c in cells}
-        for grade in GRADE_ORDER:
-            best = pick(models, cells, grade, values, ladder(models, vendor, grade))
-            if best:
-                out.setdefault(vendor, {})[grade] = "%s:%s" % best
-    return out
+    for vendor, ladders in override.get("defaults", {}).items():
+        if vendor not in models["vendors"]:
+            raise ValueError("defaults.%s must name a registered vendor" % vendor)
+        for grade, entries in ladders.items():
+            field = "defaults.%s.%s" % (vendor, grade)
+            for entry in entries:
+                mid, _, effort = entry.rpartition(":")
+                model = effective["models"].get(mid, {})
+                if (model.get("vendor") != vendor or model.get("candidate")
+                        or not eligible(effective, mid, effort, grade, any_effort=True)):
+                    raise ValueError("%s has ineligible candidate %r" % (field, entry))
+            effective.setdefault("defaults", {}).setdefault(vendor, {})[grade] = entries
+    return effective

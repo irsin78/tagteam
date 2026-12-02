@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Collect the model lists the vendor CLIs offer and write a proposal file.
+"""Collect vendor CLI model lists and record availability and diagnostics.
 
   models_collect.py [--project DIR] [--timeout 60] [--refresh] [--mark-applied]
   models_collect.py --write-bench [--timeout 60] [--refresh]
@@ -7,29 +7,17 @@
   models_collect.py --from-cache [--project DIR]
   models_collect.py --daily [--timeout 60]      (--weekly: the same, kept for tasks registered before --daily)
 
-No LLM and no model run; it never edits models.json. It writes models.local.json only for `available` (--write-available,
-and --from-cache for the vendors the daily job names in TAGTEAM_WRITE_AVAILABLE). What each mode reads and writes, the
-change kinds and the apply step: docs/manual.md, section 8. The Artificial Analysis key (TAGTEAM_AA_API_KEY) is never written
-anywhere. Ids in models.json "orchestrators" are known to the collector and never reported as new models.
-Data source: Artificial Analysis (https://artificialanalysis.ai/).
-
-Network results (the vendor CLI lists and the Artificial Analysis rows) live in one cache per machine, in
-~/.tagteam/cache/ (TAGTEAM_HOME replaces ~/.tagteam). A cache younger than CACHE_MAX_AGE_DAYS is used without any
-network call; an older or missing one is refreshed under ~/.tagteam/refresh.lock. --refresh refreshes regardless of age.
---from-cache never touches the network. --daily is the machine-wide daily job (run from ~/.tagteam/bin/, beside a copy
-of state.py, so it imports nothing from a project): it refreshes every CLI listing, the Artificial Analysis cache only
-when it is older than CACHE_MAX_AGE_DAYS and the key is set, then runs each registered project's own collector with
---from-cache, which writes the project's proposal and the `available` lists of the vendors refreshed in this run, and logs
-the results to ~/.tagteam/weekly.log (the name predates the daily job).
-A proposal carries no availability kinds (AVAILABILITY_KINDS): the lists are written without a human, so only changes
-that concern models.json are proposed.
-Exit: 0 collected, 1 some vendor error or missing (or bench error, or a daily project failed), 2 usage or
-config error, 3 every vendor CLI failed (--daily: every refresh failed).
+The shared CLI caches live in ~/.tagteam/cache/ (or TAGTEAM_HOME/cache/). Expired
+entries are refreshed under a machine lock, and --refresh overrides their age.
+--from-cache only reads cached listings. The daily job refreshes vendor listings
+and updates validated availability in registered projects. Its log is weekly.log.
+Exit: 0 collected, 1 vendor or project failure, 2 usage or config error, 3 every
+vendor CLI failed.
 Config dir: next to this script (TAGTEAM_CONFIG_DIR in tests).
 """
 # The installer reads this line to decide whether a copy in ~/.tagteam/bin/ is older than the project's collector.
-# 3: --daily and TAGTEAM_WRITE_AVAILABLE; 2: --weekly and --from-cache. Keep the line bare: the installer matches it whole.
-COLLECTOR_SCHEMA = 3
+# 4: CLI-only scheduler. Keep the line bare: the installer matches it whole.
+COLLECTOR_SCHEMA = 4
 
 import argparse
 import contextlib
@@ -55,10 +43,10 @@ import state as statelib  # noqa: E402  (`state` is a local name in main; the on
 EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 SUFFIX = re.compile(r"^(.*)-(%s)$" % "|".join(EFFORTS))
 AA_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
-AA_SOURCE = "Artificial Analysis (https://artificialanalysis.ai/)"
+
 AA_MAX_PAGES = 10
-METRICS = ("index", "cost_per_task")
-BENCH_FILE = "bench.local.json"
+
+
 NAME_EFFORT = re.compile(r"\(([^)]*)\)\s*$")
 LABEL_SUFFIX = re.compile(r"\s*\((?:%s)\)$" % "|".join(e.title() for e in EFFORTS), re.I)
 CACHE_SCHEMA = 1
@@ -74,17 +62,14 @@ PROJECT_TIMEOUT = 120           # --daily: seconds one project's --from-cache ru
 # their `available` list written; a vendor whose refresh failed keeps the list it had. An environment variable, not a
 # flag, so that a project collector older than schema 3 ignores it instead of failing on an unknown argument.
 WRITE_AVAILABLE_VAR = "TAGTEAM_WRITE_AVAILABLE"
+LEGACY_PROJECT_VAR = "TAGTEAM_LEGACY_COLLECTOR"
+SCHEMA_LINE = re.compile(r"^COLLECTOR_SCHEMA = (\d+)$", re.M)
 # Change kinds that only reflect a CLI listing. The daily job writes the listing into models.local.json, so these never
 # reach a proposal (compare() still reports them). missing_registered and efforts_dropped stay: they concern models.json.
 AVAILABILITY_KINDS = ("now_available", "no_longer_available")
 ISO = "%Y-%m-%dT%H:%M:%SZ"
 # CLI executable per vendor when no models.json is at hand (the daily job's copy in ~/.tagteam/bin/ has none).
 DEFAULT_CLI = {"claude": "claude", "openai": "codex", "google": "agy"}
-
-
-def maker(m):
-    """The company that made the model: a model reached through another vendor's CLI names it."""
-    return m.get("maker") or m["vendor"]
 
 
 def cli_id(mid, m):
@@ -96,23 +81,6 @@ def efforts_of(model):
     """Efforts a registered model offers: the keys of its grades table, in EFFORTS order."""
     keys = list(model.get("grades") or {})
     return sorted(keys, key=lambda e: EFFORTS.index(e) if e in EFFORTS else len(EFFORTS))
-
-
-def grading_module():
-    """grading.py beside this script, imported only where grades are computed (a project's own collector). The daily job's
-    copy in ~/.tagteam/bin/ has no grading.py beside it and never computes grades, so the module must not import it at load."""
-    import grading  # noqa: E402  (same folder as the project's collector)
-    return grading
-
-
-def new_model_grades(models, vendor, aa):
-    """{effort: grade} of a model not yet registered, from its AA index per effort (grading.py rules). Its place in models.json
-    is unknown: it is graded as its vendor's strongest model (listed first, not the bottom model), so only the floors and the
-    per-vendor effort rules apply. A cell below every grade is None."""
-    grading = grading_module()
-    probe = "\x00new"
-    trial = dict(models, models=dict([(probe, {"vendor": vendor, "grades": {}})] + list(models["models"].items())))
-    return {e: grading.cell_grade(trial, probe, e, aa[e]["index"]) for e in sorted(aa, key=EFFORTS.index)}
 
 
 # A model id a CLI may list: a letter or digit first, then letters, digits and . _ : @ / -. A blank or otherwise malformed
@@ -267,7 +235,7 @@ def run_cli(cmd, timeout, cwd=None, env=None):
 
 
 # Per-project overrides (tests, a manual run): a child of the daily job works on its own project, so it never inherits them.
-PROJECT_OVERRIDES = ("TAGTEAM_CONFIG_DIR", "TAGTEAM_STATE_DIR", WRITE_AVAILABLE_VAR)
+PROJECT_OVERRIDES = ("TAGTEAM_CONFIG_DIR", "TAGTEAM_STATE_DIR", WRITE_AVAILABLE_VAR, LEGACY_PROJECT_VAR)
 
 
 def child_env(**extra):
@@ -345,36 +313,6 @@ def compare(vendor, listing, models, local):
     return changes
 
 
-def grade_changes(models, stored):
-    """grade_changed: the AA index in bench.local.json ("models" mapping) gives a registered (model, effort) another cell
-    grade (grading.cell_grade: the highest grade it qualifies for, None below every grade) than models.json grades says.
-    pick_changed: the cell a vendor's grade picks from the bench (grading.bench_picks) is not the first entry of
-    defaults[vendor][grade]; the change carries the whole new ladder. No bench file or no grading block = no changes."""
-    if not stored or not (models.get("grading") or {}).get("floors"):
-        return []
-    grading = grading_module()
-    stored = {k: v for k, v in stored.items() if isinstance(v, list)}
-    changes = []
-    for mid, m in models["models"].items():
-        for effort in efforts_of(m):
-            index = grading.cell_values(stored, mid, effort)[0]
-            if index is None:
-                continue
-            new = grading.cell_grade(models, mid, effort, index)
-            if new != m["grades"][effort]:
-                changes.append({"kind": "grade_changed", "vendor": m["vendor"], "model": mid, "effort": effort,
-                                "old": m["grades"][effort], "new": new, "index": index})
-    picks = grading.bench_picks(models, stored)
-    for vendor in sorted(models["vendors"]):
-        for grade in grading.GRADE_ORDER:
-            old = (((models.get("defaults") or {}).get(vendor) or {}).get(grade) or [None])[0]
-            new = (picks.get(vendor) or {}).get(grade)
-            if new != old:
-                changes.append({"kind": "pick_changed", "vendor": vendor, "grade": grade, "old": old, "new": new,
-                                "ladder": ["%s:%s" % c for c in grading.bench_ladder(models, stored, vendor, grade)]})
-    return changes
-
-
 def aa_fetch_page(page, key, timeout):
     """-> (parsed JSON, response headers with lowercase names). Raises urllib/OS/ValueError errors."""
     req = urllib.request.Request("%s?page=%d" % (AA_URL, page),
@@ -406,20 +344,34 @@ def aa_entries(rows):
 
 def fetch_aa(key, timeout):
     """-> (status dict, {"rows", "index_version", "remaining"} or None). The key never reaches the status."""
-    rows, version, remaining = [], None, None
+    rows, version, total, remaining = [], None, None, None
     try:
         for page in range(1, AA_MAX_PAGES + 1):
             data, headers = aa_fetch_page(page, key, timeout)
             if not isinstance(data, dict) or not isinstance(data.get("data"), list):
                 raise ValueError("unexpected AA payload")
+            metadata = data.get("pagination")
+            if not isinstance(metadata, dict):
+                raise ValueError("missing AA pagination metadata on page %d" % page)
+            number, count, more = (metadata.get(field) for field in ("page", "total_pages", "has_more"))
+            if (type(number) is not int or number != page or type(count) is not int or count < page
+                    or (total is not None and total != count) or type(more) is not bool or more != (page < count)
+                    or (more and not data["data"])):
+                raise ValueError("inconsistent AA pagination metadata on page %d" % page)
+            total = count
+            page_version = data.get("intelligence_index_version")
+            if type(page_version) is not int or (version is not None and version != page_version):
+                raise ValueError("missing or inconsistent AA Index version on page %d" % page)
+            version = page_version
             rows += data["data"]
-            version = data.get("intelligence_index_version", version)
-            remaining = headers.get("x-ratelimit-remaining", remaining)
-            if not (data.get("pagination") or {}).get("has_more"):
+            limit_header = headers.get("x-ratelimit-remaining")
+            if isinstance(limit_header, str) and limit_header.isascii() and limit_header.isdigit() and key not in limit_header:
+                remaining = limit_header
+            if not more:
                 break
         else:
             raise ValueError("still has_more after %d pages" % AA_MAX_PAGES)
-        aa_entries(rows)  # shape check: a payload that cannot be read must not reach the cache
+        aa_entries(rows)  # shape check: reject a payload the explicit updater cannot read
     except urllib.error.HTTPError as exc:
         detail = "HTTP %d" % exc.code
         if exc.code == 429:
@@ -432,137 +384,12 @@ def fetch_aa(key, timeout):
         {"rows": rows, "index_version": version, "remaining": remaining}
 
 
-def bench_from_entry(entry, cached):
-    """AA cache entry -> (bench status dict, entries). `cached` adds when the data was fetched."""
-    try:
-        entries = aa_entries(entry["rows"])
-    except (ValueError, TypeError, AttributeError, KeyError):
-        return {"status": "error", "detail": "invalid AA cache"}, []
-    status = {"status": "ok", "index_version": entry["index_version"], "models_seen": len(entry["rows"]),
-              "remaining": entry.get("remaining")}
-    if cached:
-        status["cached_at"] = entry["fetched"]
-    return status, entries
-
-
 def utcnow():
     return datetime.now(timezone.utc)
 
 
-def aa_slug(models, mid):
-    return models["models"][mid].get("aa_slug") or mid.replace(".", "-")
-
-
-def aa_num(value):
-    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
-
-
-def aa_value(by, models, mid, effort, metric):
-    e = by.get((aa_slug(models, mid), effort))
-    return aa_num(e and e["index" if metric == "index" else "cost"])
-
-
-def compare_bench(vendor, entries, models, version, now, stored=None):
-    """stored: bench.local.json "models" mapping, or None when the file is missing (no bench changes)."""
-    creator = models["vendors"][vendor].get("aa_creator")
-    if not creator:
-        return []
-    mine = [e for e in entries if e["creator"] == creator]
-    by = {(e["base"], e["effort"]): e for e in mine}
-    changes, known = [], set()
-    for mid, m in models["models"].items():
-        if maker(m) != vendor:  # AA lists a model under its maker, also when another vendor's CLI serves it
-            continue
-        known.add(aa_slug(models, mid))
-        if stored is None:
-            continue
-        have = set()
-        for b in stored.get(mid) or []:
-            if not isinstance(b, dict) or b.get("source") != "artificial_analysis"                     or b.get("metric") not in METRICS or b.get("effort") not in efforts_of(m):
-                continue
-            have.add((b["effort"], b["metric"]))
-            new = aa_value(by, models, mid, b["effort"], b["metric"])
-            if new is not None and new != b.get("value"):
-                changes.append({"kind": "bench_changed", "vendor": m["vendor"], "model": mid, "effort": b["effort"],
-                                "metric": b["metric"], "old": b.get("value"), "new": new, "index_version": version})
-        for effort in efforts_of(m):
-            for metric in METRICS:
-                new = aa_value(by, models, mid, effort, metric)
-                if new is not None and (effort, metric) not in have:
-                    changes.append({"kind": "bench_added", "vendor": m["vendor"], "model": mid, "effort": effort,
-                                    "metric": metric, "new": new, "index_version": version})
-    known |= {u.replace(".", "-") for u in (models.get("unregistered") or {}).get(vendor) or {}}
-    cutoff = (now - timedelta(days=models.get("aa_new_model_days", 120))).strftime("%Y-%m-%d")
-    groups = {}
-    for e in mine:
-        if e["base"] not in known:
-            groups.setdefault(e["base"], []).append(e)
-    for base, group in groups.items():
-        aa = {e["effort"]: {"index": e["index"], "cost_per_task": e["cost"]} for e in group if e["index"] is not None}
-        release = max([e["release"] for e in group if isinstance(e["release"], str)] or [""])
-        if aa and cutoff <= release <= now.strftime("%Y-%m-%d"):
-            label = re.sub(r"\s*\([^)]*\)\s*$", "", group[0]["name"] or base)
-            changes.append({"kind": "new_model", "vendor": vendor, "id": base, "label": label,
-                            "efforts": sorted(aa, key=EFFORTS.index), "source": "artificial_analysis",
-                            "aa": aa, "release_date": release,
-                            "grades": new_model_grades(models, vendor, aa)})
-    return changes
-
-
-def merge_new_models(changes):
-    """One new_model per vendor and base slug: the CLI entry wins and gains the AA fields."""
-    out, seen = [], {}
-    for c in sorted(changes, key=lambda c: c.get("source") == "artificial_analysis"):
-        key = (c["vendor"], c["id"].replace(".", "-")) if c["kind"] == "new_model" else None
-        if key and key in seen and c.get("source") == "artificial_analysis":
-            seen[key].update({"aa": c["aa"], "release_date": c["release_date"], "grades": c["grades"]})
-            continue
-        out.append(c)
-        if key:
-            seen.setdefault(key, c)
-    return out
-
-
-def load_bench(cdir):
-    """bench.local.json as a dict, or None when it is missing or unreadable."""
-    try:
-        data = load(os.path.join(cdir, BENCH_FILE), False)
-    except (OSError, ValueError):
-        return None
-    if not isinstance(data.get("models"), dict):
-        return None
-    data["models"] = {k: v for k, v in data["models"].items() if isinstance(v, list)}
-    return data
-
-
-def build_bench(models, entries, version, today, old):
-    """New bench.local.json content: fresh AA values for registered models and their efforts,
-    plus every old entry whose source is not artificial_analysis."""
-    out = {mid: [b for b in (old or {}).get(mid) or [] if isinstance(b, dict) and b.get("source") != "artificial_analysis"]
-           for mid in (old or {})}
-    for vendor, cfg in models["vendors"].items():
-        creator = cfg.get("aa_creator")
-        if not creator:
-            continue
-        by = {(e["base"], e["effort"]): e for e in entries if e["creator"] == creator}
-        for mid, m in models["models"].items():
-            if maker(m) != vendor:
-                continue
-            for effort in efforts_of(m):
-                for metric in METRICS:
-                    value = aa_value(by, models, mid, effort, metric)
-                    if value is not None:
-                        out.setdefault(mid, []).append({"source": "artificial_analysis", "metric": metric,
-                                                        "value": value, "effort": effort, "date": today,
-                                                        "version": version})
-    return {"schema": 1, "source": AA_SOURCE, "fetched": today, "index_version": version,
-            "models": {k: v for k, v in out.items() if v}}
-
-
-def digest(changes, cli, bench=None):
-    bench = bench or {}
-    body = {"changes": changes, "cli": {v: c["status"] for v, c in sorted(cli.items())},
-            "bench": {"status": bench.get("status"), "index_version": bench.get("index_version")}}
+def digest(changes, cli):
+    body = {"changes": changes, "cli": {v: c["status"] for v, c in sorted(cli.items())}}
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -588,6 +415,33 @@ def write_json(path, data):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=1)
     os.replace(tmp, path)
+
+
+def write_diagnostics(path, data):
+    """Keep each distinct legacy proposal before replacing it with CLI diagnostics."""
+    try:
+        prior = Path(path).read_bytes()
+    except FileNotFoundError:
+        prior = None
+    if prior is not None:
+        try:
+            old = json.loads(prior)
+        except ValueError:
+            old = None
+        if not isinstance(old, dict) or old.get("schema") != 2:
+            digest = hashlib.sha256(prior).hexdigest()
+            archived = os.path.join(os.path.dirname(path), "model-update-history", digest + ".json")
+            os.makedirs(os.path.dirname(archived), exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=os.path.dirname(archived), delete=False) as handle:
+                tmp = handle.name
+                try:
+                    handle.write(prior)
+                    handle.close()
+                    os.replace(tmp, archived)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+    write_json(path, data)
 
 
 def load(path, required):
@@ -657,24 +511,21 @@ def iso(when=None):
 
 
 def cache_path(home, item):
-    return os.path.join(home, "cache", "aa.json" if item == "aa" else "cli-%s.json" % item)
+    return os.path.join(home, "cache", "cli-%s.json" % item)
 
 
 def read_cache(home, item):
-    """The cache entry of one item ("aa" or a vendor), or None when it is missing or unusable."""
+    """The cache entry of one vendor, or None when it is missing or unusable."""
     try:
         entry = load(cache_path(home, item), False)
     except (OSError, ValueError):
         return None
     if entry.get("schema") != CACHE_SCHEMA or parse_iso(entry.get("fetched")) is None:
         return None
-    if item == "aa":
-        ok = isinstance(entry.get("rows"), list) and "index_version" in entry
-    else:
-        listing = entry.get("listing")
-        ok = isinstance(listing, dict) and (
-            (isinstance(listing.get("families"), list)) if item == "claude"
-            else (isinstance(listing.get("ids"), list) and isinstance(listing.get("models"), dict)))
+    listing = entry.get("listing")
+    ok = isinstance(listing, dict) and (
+        isinstance(listing.get("families"), list) if item == "claude"
+        else isinstance(listing.get("ids"), list) and isinstance(listing.get("models"), dict))
     return entry if ok else None
 
 
@@ -777,13 +628,10 @@ def record_attempt(home, attempts, item, status):
         warn("cannot record the %s attempt: %s" % (item, exc))
 
 
-def refresh_item(home, item, key, timeout):
+def refresh_item(home, item, timeout):
     """Fetch one item and store it when the fetch worked. -> (status dict, new cache entry or None).
     A cache that cannot be written is a failed refresh: the status says so and nothing is used."""
-    if item == "aa":
-        status, body = fetch_aa(key, timeout)
-    else:
-        status, body = fetch_vendor(item, timeout, home)
+    status, body = fetch_vendor(item, timeout, home)
     status = scrub(status)
     if body is None:
         return status, None
@@ -795,7 +643,7 @@ def refresh_item(home, item, key, timeout):
     return status, entry
 
 
-def refresh_caches(home, items, key, timeout, force, since):
+def refresh_caches(home, items, timeout, force, since):
     """Bring the caches of `items` up to date. -> ({item: (status, entry)} for what this call fetched or what failed, busy).
 
     An item is stale when it has no usable cache, the cache is older than CACHE_MAX_AGE_DAYS, or `force` is set and
@@ -843,7 +691,7 @@ def refresh_caches(home, items, key, timeout, force, since):
         results = reused(plan)
         for item in items:
             if plan[item] == "fetch":
-                results[item] = refresh_item(home, item, key, timeout)
+                results[item] = refresh_item(home, item, timeout)
                 record_attempt(home, attempts, item, results[item][0])
     return results, False
 
@@ -878,51 +726,8 @@ def vendor_status(vendor, models, local, home, results, busy):
     return status, entry, listing
 
 
-def bench_status(home, results, busy, key):
-    """-> (bench status dict, entries) from this run's fetch or the cache. Without a cache the status is skipped."""
-    if "aa" in results:
-        status, entry = results["aa"]
-        if status["status"] != "ok":
-            return status, []
-        return bench_from_entry(entry, False)
-    entry = read_cache(home, "aa")
-    if entry is None:
-        if key and busy:
-            return {"status": "error", "detail": "no cache (refresh lock busy)"}, []
-        return {"status": "skipped"}, []
-    return bench_from_entry(entry, True)
-
-
 def refresh_vendors(models, local):
     return [v for v in sorted(models["vendors"]) if v in LISTERS and not plan_removed(local, v)]
-
-
-def write_bench(cdir, timeout, home, force, since):
-    """--write-bench: 0 written or no data, 1 AA error (file untouched), 2 config error."""
-    try:
-        models, _ = load_config(cdir)
-    except (OSError, ValueError) as exc:
-        warn(exc)
-        return 2
-    key = os.environ.get("TAGTEAM_AA_API_KEY", "").strip()
-    results, busy = refresh_caches(home, ["aa"] if key else [], key, timeout, force, since)
-    print(cache_line(home, ["aa"]))
-    bench, entries = bench_status(home, results, busy, key)
-    if bench["status"] == "skipped":
-        print("no TAGTEAM_AA_API_KEY set and no usable Artificial Analysis cache: bench.local.json not written")
-        return 0
-    if bench["status"] != "ok":
-        warn("AA error: %s; %s unchanged" % (bench.get("detail"), BENCH_FILE))
-        return 1
-    path = os.path.join(cdir, BENCH_FILE)
-    old = (load_bench(cdir) or {}).get("models")
-    if old is None and os.path.exists(path):
-        warn("%s exists but is unreadable or invalid; fix or delete it first" % BENCH_FILE)
-        return 1
-    data = build_bench(models, entries, bench["index_version"], utcnow().strftime("%Y-%m-%d"), old)
-    write_json(path, data)
-    print("wrote %s: %d models, index_version %s" % (BENCH_FILE, len(data["models"]), bench["index_version"]))
-    return 0
 
 
 def write_available(cdir, timeout, home, force, since):
@@ -933,7 +738,7 @@ def write_available(cdir, timeout, home, force, since):
         warn(exc)
         return 2
     vendors = refresh_vendors(models, local)
-    results, busy = refresh_caches(home, vendors, "", timeout, force, since)
+    results, busy = refresh_caches(home, vendors, timeout, force, since)
     got = {}
     for vendor in sorted(models["vendors"]):
         status, entry, listing = vendor_status(vendor, models, local, home, results, busy)
@@ -1052,11 +857,13 @@ def weekly_log(home, text):
 
 
 def run_project(proj, script, home, refreshed=()):
-    """Run one project's own collector on the caches. -> (exit code or -1, one line of what it said). The child gets
-    no AA key (it reads the caches only), the absolute machine folder (it runs in the project folder) and the vendors
-    refreshed in this run, whose `available` lists it writes."""
+    """Update availability without running collectors that can still use AA caches."""
     env = child_env(TAGTEAM_HOME=home, **{WRITE_AVAILABLE_VAR: " ".join(sorted(refreshed))})
     try:
+        version = SCHEMA_LINE.search(Path(script).read_text(encoding="utf-8", errors="replace"))
+        if version is None or int(version.group(1)) < COLLECTOR_SCHEMA:
+            env.update(TAGTEAM_CONFIG_DIR=os.path.dirname(script), **{LEGACY_PROJECT_VAR: "1"})
+            script = os.path.abspath(__file__)
         code, out, err = run_cli([sys.executable, script, "--from-cache", "--project", proj], PROJECT_TIMEOUT,
                                  cwd=proj, env=env)
     except subprocess.TimeoutExpired:
@@ -1068,25 +875,16 @@ def run_project(proj, script, home, refreshed=()):
 
 
 def daily(args, home, since, name="daily"):
-    """--daily (and its alias --weekly, `name` in the summary line): refresh every CLI listing, and the Artificial
-    Analysis cache when it is stale and the key is set; then let each registered project write its proposal and the
-    `available` lists of the refreshed vendors from the caches.
-    Exit 0 all well, 1 a refresh or a project failed, 3 every refresh failed."""
-    key = os.environ.get("TAGTEAM_AA_API_KEY", "").strip()
-    aa_entry = read_cache(home, "aa") if key else None
-    aa_due = bool(key) and (aa_entry is None or not is_fresh(aa_entry))
-    items = sorted(LISTERS) + (["aa"] if aa_due else [])
-    results, busy = refresh_caches(home, items, key, args.timeout, True, since)
-    outcome = {}
-    for item in items:
-        outcome[item] = results[item][0]["status"] if item in results else ("error" if busy else "ok")
-    failed = [i for i in items if outcome[i] != "ok"]
-    refreshed = [v for v in sorted(LISTERS) if outcome[v] == "ok"]
-    shown = dict(outcome, **({} if aa_due else {"aa": "fresh" if key else "skipped"}))
-    order = sorted(LISTERS) + ["aa"]
-    why = "".join("; %s: %s" % (i, results[i][0]["detail"]) for i in order if i in results and results[i][0].get("detail"))
-    weekly_log(home, "refresh %s%s%s" % (" ".join("%s=%s" % (i, shown[i]) for i in order),
-                                         " (refresh lock busy)" if busy else "", why))
+    """Refresh CLI listings and write availability for the vendors that succeeded."""
+    items = sorted(LISTERS)
+    results, busy = refresh_caches(home, items, args.timeout, True, since)
+    outcome = {item: results[item][0]["status"] if item in results else ("error" if busy else "ok") for item in items}
+    failed = [item for item in items if outcome[item] != "ok"]
+    refreshed = [item for item in items if outcome[item] == "ok"]
+    statuses = " ".join("%s=%s" % (item, outcome[item]) for item in items)
+    why = "".join("; %s: %s" % (item, results[item][0]["detail"])
+                  for item in items if item in results and results[item][0].get("detail"))
+    weekly_log(home, "refresh %s%s%s" % (statuses, " (refresh lock busy)" if busy else "", why))
     code = 3 if len(failed) == len(items) else (1 if failed else 0)
     projects = read_projects(home)
     last, removed, project_failed = {}, set(), 0
@@ -1113,7 +911,7 @@ def daily(args, home, since, name="daily"):
     if (last or removed) and not save_project_results(home, last, removed):
         code = max(code, 1)
     summary = "%s: exit=%d refresh %s projects=%d failed=%d removed=%d" % (
-        name, code, " ".join("%s=%s" % (i, shown[i]) for i in order), len(last), project_failed, len(removed))
+        name, code, statuses, len(last), project_failed, len(removed))
     if not stdout_is(os.path.join(home, "weekly.log")):  # launchd and cron send stdout to weekly.log already
         weekly_log(home, summary)  # the Windows task keeps no stdout at all
     print(summary)
@@ -1141,7 +939,7 @@ def main(argv):
     modes.add_argument("--write-available", action="store_true")
     modes.add_argument("--from-cache", action="store_true", help="write the proposal from the cache, no network")
     modes.add_argument("--daily", action="store_true",
-                       help="the machine-wide daily job: CLI lists daily, Artificial Analysis when its cache is stale")
+                       help="refresh the machine-wide CLI lists and project availability")
     modes.add_argument("--weekly", action="store_true", help="the same as --daily (tasks registered before --daily)")
     args = ap.parse_args(argv)
     if args.refresh and args.from_cache:
@@ -1153,7 +951,8 @@ def main(argv):
     here = os.path.dirname(os.path.abspath(__file__))
     cdir = os.environ.get("TAGTEAM_CONFIG_DIR") or here
     if args.write_bench:
-        return write_bench(cdir, args.timeout, home, args.refresh, since)
+        print("--write-bench was retired. From the project root, run python .claude/tagteam/update_models_from_aa.py for an explicit AA update.")
+        return 0
     if args.write_available:
         return write_available(cdir, args.timeout, home, args.refresh, since)
     project = os.path.abspath(args.project or os.path.dirname(os.path.dirname(here)))
@@ -1180,44 +979,31 @@ def main(argv):
         warn(exc)
         log(state, "config error: %s" % exc)
         return 2
-    key = "" if args.from_cache else os.environ.get("TAGTEAM_AA_API_KEY", "").strip()
     vendors = refresh_vendors(models, local)
     results, busy = ({}, False) if args.from_cache else refresh_caches(
-        home, vendors + (["aa"] if key else []), key, args.timeout, args.refresh, since)
+        home, vendors, args.timeout, args.refresh, since)
     cli, avail, changes = {}, {}, []
     for vendor in sorted(models["vendors"]):
         cli[vendor], entry, listing = vendor_status(vendor, models, local, home, results, busy)
         if listing:
             avail[vendor] = {"checked": entry["fetched"][:10], "ids": listing["ids"]}
             changes += compare(vendor, listing, models, local)
-    bench, entries = bench_status(home, results, busy, key)
-    stored = load_bench(cdir)
-    stored = stored["models"] if stored else None
-    if bench["status"] == "ok":  # judge grades on the fresh values the apply step will write
-        fresh = build_bench(models, entries, bench["index_version"], "", None)["models"]
-        changes += grade_changes(models, fresh)
-    else:
-        changes += grade_changes(models, stored)
-    if bench["status"] == "ok":
-        now = utcnow()
-        if stored is None:
-            bench["local"] = "missing"
-            bench["hint"] = "run models_collect.py --write-bench to create %s" % BENCH_FILE
-        for vendor in sorted(models["vendors"]):
-            changes += compare_bench(vendor, entries, models, bench["index_version"], now, stored)
-        changes = merge_new_models(changes)
     changes = [c for c in changes if c["kind"] not in AVAILABILITY_KINDS]  # written by the daily job, never proposed
     changes.sort(key=lambda c: (c["kind"], c["vendor"], c.get("model") or c.get("id") or c.get("grade") or "",
                                 c.get("metric") or "", c.get("effort") or ""))
-    write_json(proposal, {"schema": 1, "created": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                          "project": project.replace("\\", "/"), "cli": cli, "available": avail,
-                          "changes": changes, "bench": dict(bench, source=AA_SOURCE),
-                          "digest": digest(changes, cli, bench)})
+    legacy_project = args.from_cache and os.environ.get(LEGACY_PROJECT_VAR) == "1"
+    diagnostics_failed = False
+    if not legacy_project:
+        try:
+            write_diagnostics(proposal, {"schema": 2, "created": iso(), "project": project.replace("\\", "/"),
+                                         "cli": cli, "available": avail, "changes": changes,
+                                         "digest": digest(changes, cli)})
+        except OSError as exc:
+            warn("could not preserve or write model-list diagnostics: %s" % exc)
+            diagnostics_failed = True
     targets = [v for v, c in cli.items() if c["status"] in ("ok", "error", "missing")]
     failed = [v for v in targets if cli[v]["status"] != "ok"]
-    code = 3 if targets and len(failed) == len(targets) else (1 if failed else 0)
-    if bench["status"] == "error":
-        code = max(code, 1)
+    code = 3 if targets and len(failed) == len(targets) else (1 if failed or diagnostics_failed else 0)
     if args.from_cache and WRITE_AVAILABLE_VAR in os.environ:  # the daily job: the vendors it refreshed just now
         named = set(os.environ[WRITE_AVAILABLE_VAR].split())
         safe, held = unattended_available({v: a for v, a in avail.items() if v in named}, models)
@@ -1226,10 +1012,11 @@ def main(argv):
             log(state, "available.%s not written: %s" % (vendor, why))
         if store_available(cdir, safe) != 0 or held:
             code = max(code, 1)
-    summary = "exit=%d %s bench=%s changes=%d" % (
-        code, " ".join("%s=%s" % (v, c["status"]) for v, c in cli.items()), bench["status"], len(changes))
+    summary = "exit=%d %s changes=%d%s" % (
+        code, " ".join("%s=%s" % (v, c["status"]) for v, c in cli.items()), len(changes),
+        " (project collector needs updating)" if legacy_project else "")
     log(state, summary)
-    print(cache_line(home, vendors + ["aa"]))
+    print(cache_line(home, vendors))
     print(summary)
     return code
 

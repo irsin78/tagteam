@@ -7,6 +7,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import grading  # noqa: E402
+import update_models_from_aa as aa  # noqa: E402
 
 SHIPPED = os.path.join(os.path.dirname(HERE), "models.json")
 
@@ -46,18 +47,6 @@ SPEC = {
 }
 
 
-def bench(values=AA):
-    """bench.local.json `models` from {model: {effort: (index, cost)}}."""
-    out = {}
-    for mid, cells in values.items():
-        for effort, (idx, cost) in cells.items():
-            for metric, value in (("index", idx), ("cost_per_task", cost)):
-                if value is not None:
-                    out.setdefault(mid, []).append({"source": "artificial_analysis", "metric": metric, "value": value,
-                                                    "effort": effort})
-    return out
-
-
 def shipped():
     with open(SHIPPED, encoding="utf-8") as f:
         return json.load(f)
@@ -65,117 +54,57 @@ def shipped():
 
 class GradingTest(unittest.TestCase):
     def setUp(self):
-        self.m = shipped()
-        self.b = bench()
+        self.models = shipped()
+        self.cells = {(mid, effort): measurement
+                      for mid, values in AA.items() for effort, measurement in values.items()}
 
-    def idx(self, mid, effort):
-        return AA.get(mid, {}).get(effort, (None, None))[0]
+    def effective(self, cells):
+        return grading.apply_override(self.models, aa.calculate(self.models, cells))
 
-    def eligible(self, mid, effort, grade, **kw):
-        return grading.eligible(self.m, mid, effort, grade, self.idx(mid, effort), **kw)
-
-    def test_every_spec_table_cell(self):
-        self.assertEqual(grading.bench_picks(self.m, self.b), SPEC)
-
-    def test_each_cell_is_the_cheapest_qualifying_one(self):
+    def test_historical_fixture_recreates_installed_policy(self):
+        effective = self.effective(self.cells)
+        self.assertEqual(effective, self.models)
         for vendor, by_grade in SPEC.items():
-            cells = [c for c in grading.vendor_cells(self.m, vendor) if not self.m["models"][c[0]].get("fallback_only")]
-            for grade, want in by_grade.items():
-                with self.subTest(vendor=vendor, grade=grade):
-                    mid, _, effort = want.rpartition(":")
-                    cost = AA[mid][effort][1]
-                    others = [c for c in cells if c != (mid, effort) and self.eligible(*c, grade)
-                              and AA.get(c[0], {}).get(c[1], (None, None))[1] is not None]
-                    self.assertTrue(all(AA[c[0]][c[1]][1] > cost for c in others), others)
+            for grade, expected in by_grade.items():
+                order = grading.ladder(effective, vendor, grade)
+                native = [c for c in order if not effective["models"][c[0]].get("fallback_only")]
+                self.assertEqual("%s:%s" % grading.pick(effective, native, grade, order), expected)
 
-    def test_floors(self):
-        self.assertEqual(self.m["grading"]["floors"], {"S": 55, "A": 52, "B": 40, "C": 26})
-        self.assertTrue(self.eligible("gpt-6.2-sol", "medium", "A"))  # 52.4
-        self.assertFalse(self.eligible("claude-opus-5-5", "high", "A"))  # 51.8
-        self.assertFalse(self.eligible("gemini-4-hydrogen", "low", "B"))  # 26.9
-        self.assertTrue(self.eligible("gemini-4-hydrogen", "low", "C"))
-        self.assertFalse(grading.eligible(self.m, "gemini-4-hydrogen", "low", "C", 25.9))
+    def test_cost_score_model_order_and_unknown_values(self):
+        fable, opus = ("claude-fable-5-2", "low"), ("claude-opus-5-5", "medium")
+        for left, right, expected in (
+                ((54, 3), (48, 2), opus),
+                ((54, 2), (48, 2), fable),
+                ((48, 2), (48, 2), fable),
+                ((54, None), (48, 9), opus),
+                ((54, None), (48, None), fable),
+                ((48, None), None, fable),
+                (None, None, opus)):
+            with self.subTest(left=left, right=right):
+                values = {c: v for c, v in ((fable, left), (opus, right)) if v is not None}
+                data = self.effective(values)
+                self.assertEqual(grading.ladder(data, "claude", "B")[0], expected)
 
-    def test_b_starts_at_opus_and_sol(self):
-        self.assertFalse(self.eligible("claude-sonnet-5-5", "high", "B"))  # 41.5, above the floor
-        self.assertTrue(self.eligible("claude-opus-5-5", "medium", "B"))
-        self.assertTrue(self.eligible("claude-fable-5-2", "low", "B"))  # listed before Opus
-        self.assertFalse(self.eligible("gpt-6.1-terra", "high", "B"))  # 42.5
-        self.assertTrue(self.eligible("gpt-6.2-sol", "low", "B"))
-        self.assertTrue(self.eligible("gpt-6.2-astra", "low", "B"))
-        self.assertTrue(self.eligible("gemini-4-hydrogen", "medium", "B"))  # google has no min_model
-        # a partner follows its maker's rule through its cli_id
-        self.assertTrue(self.eligible("claude-opus-5-5@agy", "medium", "B"))
-        self.assertFalse(self.eligible("claude-sonnet-5-5@agy", "high", "B"))
-
-    def test_c_excludes_the_bottom_models_and_claude_and_openai_low(self):
-        for mid, effort in (("claude-haiku-5-5", "high"), ("gemini-3.8-flash", "high"), ("claude-sonnet-5-5", "low"),
-                            ("gpt-6.1-terra", "low"), ("claude-opus-5-5", "low"), ("claude-sonnet-5-5@agy", "low")):
-            self.assertFalse(self.eligible(mid, effort, "C"), (mid, effort))
-        for mid, effort in (("gemini-4-hydrogen", "low"), ("claude-sonnet-5-5", "medium"), ("gpt-6.1-terra", "medium"),
-                            ("claude-sonnet-5-5@agy", "medium")):
-            self.assertTrue(self.eligible(mid, effort, "C"), (mid, effort))
-
-    def test_d_is_the_bottom_model_without_low_and_has_no_google(self):
-        self.assertEqual(self.m["grading"]["bottom"],
-                         {"claude": "claude-haiku-5-5", "openai": "gpt-6-luna", "google": "gemini-3.8-flash"})
-        self.assertTrue(self.eligible("claude-haiku-5-5", "medium", "D"))
-        self.assertTrue(self.eligible("gpt-6-luna", "medium", "D"))
-        self.assertFalse(self.eligible("claude-haiku-5-5", "low", "D"))
-        self.assertFalse(self.eligible("gpt-6-luna", "low", "D"))
-        self.assertFalse(self.eligible("claude-sonnet-5-5", "medium", "D"))  # not the bottom model
-        self.assertFalse(self.eligible("gemini-3.8-flash", "medium", "D"))  # google has no D
-        self.assertNotIn("D", grading.bench_picks(self.m, self.b)["google"])
-
-    def test_s_and_a_have_only_the_floor(self):
-        self.assertTrue(grading.eligible(self.m, "claude-haiku-5-5", "high", "S", 60))
-        self.assertTrue(grading.eligible(self.m, "claude-sonnet-5-5", "low", "A", 53))
-
-    def test_xhigh_and_max_are_outside_the_efforts(self):
-        self.assertFalse(self.eligible("gpt-6.2-sol", "xhigh", "S"))
-        self.assertTrue(self.eligible("gpt-6.2-sol", "xhigh", "S", any_effort=True))
-        self.assertEqual(grading.cell_grade(self.m, "gpt-6.2-sol", "xhigh", 55.6), "S")  # graded for a raise
-
-    def test_cell_grade_is_the_highest_qualifying_grade(self):
-        for (mid, effort), want in ((("claude-fable-5-2", "medium"), "S"), (("claude-fable-5-2", "low"), "A"),
-                                    (("claude-opus-5-5", "high"), "B"), (("claude-sonnet-5-5", "high"), "C"),
-                                    (("claude-haiku-5-5", "high"), "D"), (("claude-haiku-5-5", "low"), None),
-                                    (("claude-opus-5-5", "low"), None), (("gemini-3.8-flash", "medium"), None),
-                                    (("claude-sonnet-5-5", "xhigh"), "C"), (("claude-sonnet-5-5", "max"), "A")):
-            self.assertEqual(grading.cell_grade(self.m, mid, effort, self.idx(mid, effort)), want, (mid, effort))
-        # no index: the committed grade
-        self.assertEqual(grading.cell_grade(self.m, "gemini-4-argon", "low"), self.m["models"]["gemini-4-argon"]["grades"]["low"])
-
-    def test_shipped_grades_and_ladders_are_the_benchmarks(self):
-        """models.json grades and defaults are the committed result of these rules on the 2026-11-29 benchmark."""
-        self.assertEqual(grading.bench_grades(self.m, self.b), {mid: m["grades"] for mid, m in self.m["models"].items()})
-        for vendor, by_grade in self.m["defaults"].items():
-            for grade, entries in by_grade.items():
-                self.assertEqual(["%s:%s" % c for c in grading.bench_ladder(self.m, self.b, vendor, grade)], entries,
-                                 (vendor, grade))
-                if vendor in SPEC and grade in SPEC[vendor]:
-                    self.assertEqual(entries[0], SPEC[vendor][grade])
-        self.assertEqual(set(self.m["defaults"]["google"]), {"S", "A", "B", "C"})
-
-    def test_pick_order(self):
-        m = self.m
-        cells = [("claude-opus-5-5", "medium"), ("claude-fable-5-2", "low")]
-        # cheapest; equal cost: higher index; equal both: models.json order
-        self.assertEqual(grading.pick(m, cells, "B", {cells[0]: (48, 2.0), cells[1]: (54, 3.0)}), cells[0])
-        self.assertEqual(grading.pick(m, cells, "B", {cells[0]: (48, 2.0), cells[1]: (54, 2.0)}), cells[1])
-        self.assertEqual(grading.pick(m, cells, "B", {cells[0]: (54, 2.0), cells[1]: (54, 2.0)}), cells[1])
-        # a cell without cost only when no qualifying cell has one
-        self.assertEqual(grading.pick(m, cells, "B", {cells[0]: (48, 9.0), cells[1]: (54, None)}), cells[0])
-        self.assertEqual(grading.pick(m, cells, "B", {cells[0]: (48, None), cells[1]: (54, None)}), cells[1])
-        # no index at all: the ladder hint, then the committed grade closest to the requested one
-        self.assertEqual(grading.pick(m, cells, "B", {}, [cells[1]]), cells[1])
-        self.assertEqual(grading.pick(m, cells, "B", {}), cells[0])  # Opus medium is B, Fable low is A
-        # nothing qualifies
-        self.assertIsNone(grading.pick(m, [("claude-sonnet-5-5", "high")], "B", {}))
-        self.assertIsNone(grading.pick(m, [], "S", {}))
+    def test_grade_specific_exclusions_and_efforts(self):
+        sonnet = "claude-sonnet-5-5"
+        haiku = "claude-haiku-5-5"
+        sol = "gpt-6.2-sol"
+        data = self.effective({
+            (sonnet, "medium"): (45, 0.01), (sonnet, "low"): (30, 0.01),
+            (haiku, "high"): (60, 0.01), (sol, "xhigh"): (55, 0.01),
+        })
+        self.assertEqual(grading.cell_grade(data, sonnet, "medium"), "C")
+        self.assertIsNone(grading.cell_grade(data, sonnet, "low"))
+        self.assertFalse(grading.eligible(data, sonnet, "medium", "B"))
+        self.assertTrue(grading.eligible(data, haiku, "high", "S"))
+        self.assertFalse(grading.eligible(data, haiku, "high", "C"))
+        self.assertEqual(grading.cell_grade(data, sol, "xhigh"), "S")
+        self.assertFalse(grading.eligible(data, sol, "xhigh", "S"))
+        self.assertTrue(grading.eligible(data, sol, "xhigh", "S", any_effort=True))
 
     def test_rank(self):
-        self.assertEqual([grading.rank(g) for g in ("S", "A", "B", "C", "D", None, "Z")], [4, 3, 2, 1, 0, -1, -1])
+        self.assertEqual([grading.rank(g) for g in ("S", "A", "B", "C", "D", None, "Z")],
+                         [4, 3, 2, 1, 0, -1, -1])
 
 
 if __name__ == "__main__":

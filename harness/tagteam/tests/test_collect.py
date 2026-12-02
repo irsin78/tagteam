@@ -416,416 +416,64 @@ class FakeAA:
         return copy.deepcopy(self.pages[page - 1]), dict(self.headers)
 
 
-class BenchTest(CollectTest):
-    def setUp(self):
-        super().setUp()
-        clock = mock.patch.object(mc, "utcnow", return_value=mc.datetime(2099, 1, 10, tzinfo=mc.timezone.utc))
-        clock.start()
-        self.addCleanup(clock.stop)
-        self.write_local_bench({
-            "claude-fable-5-2": [self.entry("index", 60, "high"), self.entry("cost_per_task", 9.5, "high"),
-                                 {"source": "frontierswe", "metric": "pass1", "value": 0.699, "date": "2026-11-10"}],
-            "claude-sonnet-5-5": [self.entry("index", 47, "high"), self.entry("cost_per_task", 0.88, "high")],
-            "gpt-6.1-terra": [self.entry("index", 45, "xhigh"), self.entry("cost_per_task", 0.19, "xhigh")]})
+class AAParserTest(unittest.TestCase):
+    def test_explicit_fetch_follows_pages(self):
+        fake = FakeAA()
+        with mock.patch.object(mc, "aa_fetch_page", fake):
+            status, body = mc.fetch_aa(AA_KEY, 5)
+        self.assertEqual([page for page, _, _ in fake.calls], [1, 2])
+        self.assertEqual(status["status"], "ok")
+        self.assertEqual(body["index_version"], 5)
+        self.assertTrue(mc.aa_entries(body["rows"]))
 
-    @staticmethod
-    def entry(metric, value, effort):
-        return {"source": "artificial_analysis", "metric": metric, "value": value, "effort": effort,
-                "date": "2026-10-01", "version": 5}
+    def test_effort_parser_uses_the_named_effort_and_preserves_missing_metrics(self):
+        rows = [{"slug": "demo-xhigh", "name": "Demo (xhigh, mode)", "evaluations": {}},
+                {"slug": "demo-low", "name": "Demo (Low)",
+                 "evaluations": {"artificial_analysis_intelligence_index": 30}},
+                {"slug": "demo-max", "name": "Demo"}]
+        self.assertEqual([(e["base"], e["effort"], e["index"], e["cost"]) for e in mc.aa_entries(rows)],
+                         [("demo", "xhigh", None, None), ("demo", "low", 30, None)])
 
-    def write_local_bench(self, models):
-        with open(os.path.join(self.cfg, "bench.local.json"), "w", encoding="utf-8") as f:
-            json.dump({"schema": 1, "models": models}, f)
+    def test_malformed_nested_rows_fail_as_one_fetch(self):
+        data = {"data": [{"slug": "demo-high", "name": "Demo (high)", "evaluations": ["broken"]}],
+                "intelligence_index_version": 5,
+                "pagination": {"page": 1, "total_pages": 1, "has_more": False}}
+        with mock.patch.object(mc, "aa_fetch_page", return_value=(data, {})):
+            status, body = mc.fetch_aa(AA_KEY, 5)
+        self.assertEqual(status["status"], "error")
+        self.assertIsNone(body)
 
-    def local_bench(self):
-        return json.loads(read(os.path.join(self.cfg, "bench.local.json")))
+    def test_page_cap_rejects_partial_results(self):
+        def page(number, *_):
+            return ({"data": [{"slug": "demo"}], "intelligence_index_version": 5,
+                     "pagination": {"page": number, "total_pages": mc.AA_MAX_PAGES + 1, "has_more": True}}, {})
+        with mock.patch.object(mc, "aa_fetch_page", side_effect=page) as fetch:
+            status, body = mc.fetch_aa(AA_KEY, 5)
+        self.assertEqual(fetch.call_count, mc.AA_MAX_PAGES)
+        self.assertEqual(status["status"], "error")
+        self.assertIsNone(body)
 
-    def write_bench(self, **kw):
-        """Run --write-bench with a fake AA; -> (exit code, printed text)."""
-        key = kw.pop("key", AA_KEY)
-        self.fresh_cache()
-        out, err = io.StringIO(), io.StringIO()
-        env = {"TAGTEAM_CONFIG_DIR": self.cfg, "TAGTEAM_STATE_DIR": self.state, "TAGTEAM_AA_API_KEY": key}
-        with mock.patch.dict(os.environ, env), mock.patch.object(mc, "aa_fetch_page", self.aa(**kw)), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = mc.main(["--write-bench"])
-        return code, out.getvalue() + err.getvalue()
+    def test_inconsistent_page_metadata_or_version_rejects_the_whole_fetch(self):
+        for block, field, incorrect in (("pagination", "page", 1), ("pagination", "total_pages", 3),
+                                        ("pagination", "has_more", True), (None, "intelligence_index_version", 6)):
+            with self.subTest(field=field):
+                first, second = aa_fixture(1), aa_fixture(2)
+                (second[block] if block else second)[field] = incorrect
+                with mock.patch.object(mc, "aa_fetch_page", FakeAA([first, second])):
+                    status, body = mc.fetch_aa(AA_KEY, 5)
+                self.assertIn("inconsistent", status["detail"])
+                self.assertIsNone(body)
 
-    def aa(self, **kw):
-        self.fake = FakeAA(**kw)
-        return self.fake
-
-    def with_meta(self):
-        self.models["vendors"]["meta"] = {"cli": "x", "host": None, "model_arg": "{model}", "aa_creator": "Meta"}
-        self.models["models"]["muse-wonder"] = {"vendor": "meta", "grades": {"max": "B"}}
-        self.write_models()
-        stored = self.local_bench()["models"]
-        stored["muse-wonder"] = [self.entry("index", 10, "max")]
-        self.write_local_bench(stored)
-
-    def write_models(self):
-        with open(os.path.join(self.cfg, "models.json"), "w", encoding="utf-8") as f:
-            json.dump(self.models, f)
-
-    def run_aa(self, **kw):
-        return self.collect(key=AA_KEY, fetch=self.aa(**kw))
-
-    def by(self, prop, kind):
-        return [c for c in prop["changes"] if c["kind"] == kind]
-
-    def test_no_key_is_skipped_without_request(self):
-        code, prop = self.collect()
-        self.assertEqual((code, prop["bench"]["status"]), (0, "skipped"))
-        self.assertEqual(prop["bench"]["source"], mc.AA_SOURCE)
-        self.assertFalse(self.by(prop, "bench_changed"))
-
-    def test_models_json_has_aa_keys(self):
-        self.assertEqual({v: c["aa_creator"] for v, c in self.models["vendors"].items()},
-                         {"claude": "Anthropic", "openai": "OpenAI", "google": "Google"})
-        self.assertEqual(self.models["aa_new_model_days"], 120)
-
-    def test_pages_and_bench_block(self):
-        code, prop = self.run_aa()
-        self.assertEqual(code, 0)
-        self.assertEqual([c[0] for c in self.fake.calls], [1, 2])
-        self.assertEqual(self.fake.calls[0][1], AA_KEY)
-        self.assertEqual(prop["bench"], {"status": "ok", "index_version": 5, "models_seen": 16, "remaining": "96",
-                                         "source": mc.AA_SOURCE})
-        self.assertFalse(any("bench" in m for m in self.models["models"].values()))
-
-    def test_bench_changed_exact_match_and_null_ignored(self):
-        _, prop = self.run_aa()
-        got = {(c["model"], c["effort"], c["metric"]): (c["old"], c["new"]) for c in self.by(prop, "bench_changed")}
-        self.assertEqual(got, {
-            ("claude-fable-5-2", "high", "index"): (60, 61.3),
-            ("claude-fable-5-2", "high", "cost_per_task"): (9.5, 9.1234),
-            ("claude-sonnet-5-5", "high", "cost_per_task"): (0.88, 0.9),  # its index is null: ignored
-            ("gpt-6.1-terra", "xhigh", "index"): (45, 46.5)})
-        self.assertTrue(all(c["index_version"] == 5 for c in self.by(prop, "bench_changed")))
-
-    def test_effort_parsing(self):
-        by = {(e["base"], e["effort"]) for e in mc.aa_entries(aa_fixture(1)["data"])}
-        self.assertIn(("claude-fable-5-2", "high"), by)    # (High, Default Fallback), suffix stripped
-        self.assertIn(("claude-fable-5-2", "max"), by)     # (Max, ...), no suffix
-        self.assertIn(("claude-nova-6", "low"), by)
-        self.assertFalse([b for b in by if "non-reasoning" in b[0]])  # (Non-reasoning) has no effort
-        self.assertEqual(mc.aa_entries([{"name": "X (High)", "slug": "x-max"}])[0]["base"], "x-max")
-        self.assertEqual(mc.aa_entries([{"name": "X", "slug": "x-high"}]), [])
-
-    def test_aa_new_model_rules(self):
-        _, prop = self.run_aa()
-        news = {c["id"]: c for c in self.by(prop, "new_model") if c.get("source") == "artificial_analysis"}
-        self.assertEqual(sorted(news), ["claude-nova-6"])  # old, null-index, creator-mismatch, unregistered: none
-        nova = news["claude-nova-6"]
-        self.assertEqual(nova["aa"], {"low": {"index": 50.0, "cost_per_task": None},
-                                      "max": {"index": 70.0, "cost_per_task": 5.0}})
-        self.assertEqual((nova["efforts"], nova["label"], nova["release_date"], nova["vendor"]),
-                         (["low", "max"], "Claude Nova 6", "2099-01-01", "claude"))
-        self.assertEqual(nova["grades"], {"low": "B", "max": "S"})  # index 50 and 70 against the floors B 40 and S 55
-
-    def test_new_model_grades_use_the_grading_rules(self):
-        # a new model counts as its vendor's strongest: the floors and the per-vendor effort rules apply
-        aa = {e: {"index": v} for e, v in (("low", 55), ("medium", 52), ("high", 40))}
-        self.assertEqual(mc.new_model_grades(self.models, "claude", aa), {"low": "S", "medium": "A", "high": "B"})
-        low = {"low": {"index": 30}, "medium": {"index": 30}, "high": {"index": 25}}
-        self.assertEqual(mc.new_model_grades(self.models, "claude", low), {"low": None, "medium": "C", "high": None})
-        self.assertEqual(mc.new_model_grades(self.models, "google", low)["low"], "C")  # google keeps low at C
-
-    def test_grade_changed_from_local_bench(self):
-        # synthetic values: fable high 40 falls to B (table says S); terra xhigh 56 rises to S (table says C: S has only its
-        # floor); sonnet high 35 stays C; haiku has no score
-        self.write_local_bench({
-            "claude-fable-5-2": [self.entry("index", 40, "high")],
-            "claude-sonnet-5-5": [self.entry("index", 35, "high")],
-            "gpt-6.1-terra": [self.entry("index", 56, "xhigh"), self.entry("cost_per_task", 0.2, "xhigh")]})
-        _, prop = self.collect()
-        got = {(c["model"], c["effort"]): c for c in self.by(prop, "grade_changed")}
-        self.assertEqual(sorted(got), [("claude-fable-5-2", "high"), ("gpt-6.1-terra", "xhigh")])
-        self.assertEqual({k: got[("claude-fable-5-2", "high")][k] for k in ("kind", "vendor", "old", "new", "index")},
-                         {"kind": "grade_changed", "vendor": "claude", "old": "S", "new": "B", "index": 40})
-        self.assertEqual((got[("gpt-6.1-terra", "xhigh")]["old"], got[("gpt-6.1-terra", "xhigh")]["new"]), ("C", "S"))
-        os.remove(os.path.join(self.cfg, "bench.local.json"))
-        _, prop = self.collect()
-        self.assertFalse(self.by(prop, "grade_changed"))  # no bench file, no grade changes
-
-    def test_grade_changed_uses_fresh_aa_values(self):
-        # stored terra xhigh 45 matches the table (C); the fresh AA value 56 moves it to S
-        self.write_local_bench({"gpt-6.1-terra": [self.entry("index", 45, "xhigh")]})
-        pages = [aa_fixture(1), aa_fixture(2)]
-        for page in pages:
-            for row in page["data"]:
-                if row["slug"] == "gpt-6-1-terra-xhigh":
-                    row["evaluations"]["artificial_analysis_intelligence_index"] = 56.0
-        _, prop = self.run_aa(pages=pages)
-        got = [(c["model"], c["effort"], c["old"], c["new"], c["index"]) for c in self.by(prop, "grade_changed")]
-        self.assertIn(("gpt-6.1-terra", "xhigh", "C", "S", 56.0), got)
-
-    def test_non_list_bench_entry_does_not_crash(self):
-        with open(os.path.join(self.cfg, "bench.local.json"), "w", encoding="utf-8") as f:
-            json.dump({"models": {"claude-opus-5-5": 5, "gpt-6.1-terra": [self.entry("index", 56, "xhigh")]}}, f)
-        code, prop = self.collect()
-        self.assertEqual(code, 0)
-        self.assertEqual([c["model"] for c in self.by(prop, "grade_changed")], ["gpt-6.1-terra"])
-
-    def test_pick_changed_when_the_bench_pick_is_not_the_ladder_head(self):
-        # Fable low is cheaper than Opus medium here, so B (headed by Opus medium) picks Fable low
-        self.write_local_bench({
-            "claude-opus-5-5": [self.entry("index", 48, "medium"), self.entry("cost_per_task", 5.0, "medium")],
-            "claude-fable-5-2": [self.entry("index", 54, "low"), self.entry("cost_per_task", 3.0, "low")]})
-        _, prop = self.collect()
-        got = {(c["vendor"], c["grade"]): c for c in self.by(prop, "pick_changed")}
-        b = got[("claude", "B")]
-        self.assertEqual((b["old"], b["new"]), ("claude-opus-5-5:medium", "claude-fable-5-2:low"))
-        self.assertEqual(b["ladder"][:2], ["claude-fable-5-2:low", "claude-opus-5-5:medium"])
-        self.assertNotIn(("claude", "A"), got)  # Fable low still heads A
-        self.assertFalse([k for k in got if k[0] != "claude"])  # no values for the other vendors: their ladders hold
-        os.remove(os.path.join(self.cfg, "bench.local.json"))
-        _, prop = self.collect()
-        self.assertFalse(self.by(prop, "pick_changed"))  # no bench file, no ladder proposals
-
-    def test_grade_changed_ignores_efforts_the_model_lacks(self):
-        self.write_local_bench({"gpt-6.1-terra": [self.entry("index", 80, "max")]})
-        _, prop = self.collect()
-        self.assertFalse(self.by(prop, "grade_changed"))
-
-    def test_new_model_days_window(self):
-        e = {"creator": "Anthropic", "base": "claude-x", "effort": "max", "name": "X (Max)", "index": 1.0, "cost": 1.0}
-        now = mc.datetime(2026, 11, 17, tzinfo=mc.timezone.utc)
-        models = copy.deepcopy(self.models)
-
-        def ids(rel):
-            return [c["id"] for c in mc.compare_bench("claude", [dict(e, release=rel)], models, 5, now)]
-        self.assertEqual(ids("2026-07-20"), ["claude-x"])
-        self.assertEqual(ids("2026-07-19"), [])
-        self.assertEqual(ids("2026-11-17"), ["claude-x"])
-        self.assertEqual(ids("2026-11-18"), [])  # future dates are bad data, not recent
-        models["aa_new_model_days"] = 10
-        self.assertEqual(ids("2026-07-20"), [])
-
-    def test_prefix_never_matches(self):
-        self.with_meta()
-        _, prop = self.run_aa()
-        self.assertFalse([c for c in self.by(prop, "bench_changed") if c["model"] == "muse-wonder"])
-        self.assertIn("muse-wonder-full", [c["id"] for c in self.by(prop, "new_model")])
-        # claude-sonnet-5 (old) must not feed claude-sonnet-5-5
-        sonnet = [c for c in self.by(prop, "bench_changed") if c["model"] == "claude-sonnet-5-5"]
-        self.assertEqual([c["metric"] for c in sonnet], ["cost_per_task"])
-
-    def test_vendor_without_creator_is_skipped(self):
-        del self.models["vendors"]["claude"]["aa_creator"]
-        self.write_models()
-        _, prop = self.run_aa()
-        self.assertFalse([c for c in prop["changes"] if c["vendor"] == "claude"
-                          and c["kind"] in ("bench_changed", "bench_added", "new_model")])
-
-    def test_aa_slug_override(self):
-        e = {"creator": "Anthropic", "base": "other-slug", "effort": "high", "name": "X (High)",
-             "index": 70.0, "cost": 1.0, "release": "2020-01-01"}
-        models = copy.deepcopy(self.models)
-        now = mc.datetime(2026, 11, 17, tzinfo=mc.timezone.utc)
-        self.assertEqual(mc.compare_bench("claude", [e], models, 5, now), [])
-        models["models"]["claude-fable-5-2"]["aa_slug"] = "other-slug"
-        stored = {"claude-fable-5-2": [self.entry("index", 60, "high"), self.entry("cost_per_task", 0.5, "high")]}
-        got = mc.compare_bench("claude", [e], models, 5, now, stored)
-        self.assertEqual([(c["model"], c["new"]) for c in got], [("claude-fable-5-2", 70.0), ("claude-fable-5-2", 1.0)])
-
-    def test_cli_new_model_merges_with_aa(self):
-        del self.models["models"]["gpt-6.1-terra"]
-        self.write_models()
-        _, prop = self.run_aa()
-        terra = [c for c in self.by(prop, "new_model") if c["vendor"] == "openai"]
-        self.assertEqual(len(terra), 1)
-        self.assertEqual(terra[0]["id"], "gpt-6.1-terra")
-        self.assertIn("label", terra[0])
-        self.assertEqual(terra[0]["aa"], {"xhigh": {"index": 46.5, "cost_per_task": 0.19}})
-        self.assertNotIn("source", terra[0])
-        self.assertNotIn("gpt-6-sol", [c["id"] for c in self.by(prop, "new_model")])  # unregistered
-
-    def test_applying_values_leaves_zero_bench_changed(self):
-        _, prop = self.run_aa()
-        self.assertTrue(self.by(prop, "bench_changed"))
-        stored = self.local_bench()["models"]
-        for c in self.by(prop, "bench_changed"):
-            for b in stored[c["model"]]:
-                if (b["source"], b["metric"], b.get("effort")) == ("artificial_analysis", c["metric"], c["effort"]):
-                    b["value"] = c["new"]
-        for c in self.by(prop, "bench_added"):
-            stored.setdefault(c["model"], []).append(self.entry(c["metric"], c["new"], c["effort"]))
-        self.write_local_bench(stored)
-        again = self.run_aa()[1]
-        self.assertFalse(self.by(again, "bench_changed") + self.by(again, "bench_added"))
-
-    def test_bench_added_for_effort_without_stored_value(self):
-        _, prop = self.run_aa()
-        added = {(c["model"], c["effort"], c["metric"]) for c in self.by(prop, "bench_added")}
-        self.assertIn(("claude-fable-5-2", "max", "index"), added)
-        self.assertNotIn(("claude-fable-5-2", "high", "index"), added)  # stored
-        self.assertTrue(all("old" not in c for c in self.by(prop, "bench_added")))
-
-    def test_missing_local_file_means_no_bench_changes(self):
-        os.remove(os.path.join(self.cfg, "bench.local.json"))
-        code, prop = self.run_aa()
-        self.assertEqual(code, 0)
-        self.assertEqual(prop["bench"]["local"], "missing")
-        self.assertIn("--write-bench", prop["bench"]["hint"])
-        self.assertFalse(self.by(prop, "bench_changed") + self.by(prop, "bench_added"))
-        self.assertTrue([c for c in self.by(prop, "new_model") if c.get("source") == "artificial_analysis"])
-
-    def test_write_bench_writes_all_registered_efforts(self):
-        os.remove(os.path.join(self.cfg, "bench.local.json"))
-        code, text = self.write_bench()
-        self.assertEqual(code, 0, text)
-        data = self.local_bench()
-        self.assertEqual((data["schema"], data["source"], data["index_version"]), (1, mc.AA_SOURCE, 5))
-        self.assertRegex(data["fetched"], r"^\d{4}-\d\d-\d\d$")
-        got = {(m, b["effort"], b["metric"]): b["value"] for m, bs in data["models"].items() for b in bs}
-        self.assertEqual(got[("claude-fable-5-2", "high", "index")], 61.3)
-        self.assertEqual(got[("claude-fable-5-2", "high", "cost_per_task")], 9.1234)
-        self.assertIn(("claude-fable-5-2", "max", "index"), got)
-        self.assertNotIn(("claude-sonnet-5-5", "high", "index"), got)  # null at AA
-        self.assertNotIn("claude-nova-6", data["models"])  # not registered
-        self.assertTrue(all(b["version"] == 5 and b["source"] == "artificial_analysis"
-                            for bs in data["models"].values() for b in bs))
-        self.assertEqual([c[0] for c in self.fake.calls], [1, 2])
-        self.assertFalse(os.path.exists(self.proposal))
-        self.assertFalse([f for f in os.listdir(self.cfg) if ".tmp" in f])
-        again = self.run_aa()[1]  # a fresh file leaves nothing to propose
-        self.assertFalse(self.by(again, "bench_changed") + self.by(again, "bench_added"))
-
-    def test_build_bench_covers_new_google_models(self):
-        entries = [{"creator": "Google", "base": "gemini-4-carbon", "effort": "high", "name": "x", "release": "2026-11-01",
-                    "index": 61.0, "cost": 3.0},
-                   {"creator": "Google", "base": "gemini-4-hydrogen", "effort": "xhigh", "name": "x", "release": "2026-11-01",
-                    "index": 50.0, "cost": 1.0}]
-        out = mc.build_bench(self.models, entries, 5, "2099-01-10", {})["models"]
-        self.assertEqual({(b["effort"], b["metric"], b["value"]) for b in out["gemini-4-carbon"]},
-                         {("high", "index", 61.0), ("high", "cost_per_task", 3.0)})
-        self.assertIn(("xhigh", "index", 50.0), {(b["effort"], b["metric"], b["value"]) for b in out["gemini-4-hydrogen"]})
-
-    def test_agy_partner_bench_comes_from_the_makers_aa_rows(self):
-        self.with_partner()
-        rows = [{"creator": "Anthropic", "base": "claude-opus-5-5", "effort": e, "name": "Claude Opus 5.5 (%s)" % e,
-                 "index": 50.0 + i, "cost": 2.0 + i, "release": "2020-01-01"} for i, e in enumerate(("low", "medium", "high"))]
-        now = mc.datetime(2099, 1, 10, tzinfo=mc.timezone.utc)
-        stored = {"claude-opus-5-5@agy": [self.entry("index", 40, "high")]}
-        got = mc.compare_bench("claude", rows, self.models, 5, now, stored)
-        mine = [c for c in got if c.get("model") == "claude-opus-5-5@agy"]
-        self.assertEqual([(c["kind"], c["vendor"], c["effort"], c["metric"]) for c in mine if c["kind"] == "bench_changed"],
-                         [("bench_changed", "google", "high", "index")])
-        self.assertTrue([c for c in mine if c["kind"] == "bench_added"])
-        self.assertNotIn("claude-opus-5-5", [c["id"] for c in got if c["kind"] == "new_model"])
-        # Google's own AA rows know nothing of it
-        google_rows = [dict(r, creator="Google") for r in rows]
-        self.assertFalse([c for c in mc.compare_bench("google", google_rows, self.models, 5, now, stored)
-                          if c.get("model") == "claude-opus-5-5@agy"])
-        out = mc.build_bench(self.models, rows, 5, "2099-01-10", {})["models"]
-        self.assertEqual({(b["effort"], b["metric"]) for b in out["claude-opus-5-5@agy"]},
-                         {(e, m) for e in ("low", "medium", "high") for m in ("index", "cost_per_task")})
-        self.assertEqual(mc.maker({"vendor": "google"}), "google")
-        self.assertEqual(mc.cli_id("x@agy", {"cli_id": "x"}), "x")
-
-    def test_write_bench_keeps_other_sources_and_replaces_aa(self):
-        self.write_bench()
-        mine = self.local_bench()["models"]["claude-fable-5-2"]
-        self.assertIn({"source": "frontierswe", "metric": "pass1", "value": 0.699, "date": "2026-11-10"}, mine)
-        high = [b for b in mine if b.get("effort") == "high" and b["metric"] == "index"]
-        self.assertEqual([b["value"] for b in high], [61.3])
-
-    def test_write_bench_without_key_writes_nothing(self):
-        os.remove(os.path.join(self.cfg, "bench.local.json"))
-        code, text = self.write_bench(key="")
-        self.assertEqual(code, 0)
-        self.assertIn("TAGTEAM_AA_API_KEY", text)
-        self.assertFalse(os.path.exists(os.path.join(self.cfg, "bench.local.json")))
-        self.assertEqual(self.fake.calls, [])
-
-    def test_write_bench_aa_error_keeps_file(self):
-        before = read(os.path.join(self.cfg, "bench.local.json"))
-        code, text = self.write_bench(fail=mc.urllib.error.HTTPError("u", 500, "x", {}, None))
-        self.assertEqual(code, 1)
-        self.assertIn("HTTP 500", text)
-        self.assertNotIn(AA_KEY, text)
-        self.assertEqual(read(os.path.join(self.cfg, "bench.local.json")), before)
-
-    def test_write_bench_refuses_broken_existing_file(self):
-        path = os.path.join(self.cfg, "bench.local.json")
-        with open(path, "w", encoding="utf-8") as f:
-            f.write('{"models": {"x": [{"source": "frontierswe"')
-        code, text = self.write_bench()
-        self.assertEqual(code, 1)
-        self.assertIn("unreadable or invalid", text)
-        self.assertEqual(read(path), '{"models": {"x": [{"source": "frontierswe"')
-
-    def test_digest_ignores_remaining_and_models_seen(self):
-        _, a = self.run_aa(headers={"x-ratelimit-remaining": "90"})
-        pages = [aa_fixture(1), aa_fixture(2)]
-        pages[1]["data"].append(dict(pages[1]["data"][-1], slug="extra", name="Extra"))
-        _, b = self.run_aa(pages=pages, headers={"x-ratelimit-remaining": "10"})
-        self.assertNotEqual((a["bench"]["remaining"], a["bench"]["models_seen"]),
-                            (b["bench"]["remaining"], b["bench"]["models_seen"]))
-        self.assertEqual(a["digest"], b["digest"])
-        pages[0]["intelligence_index_version"] = pages[1]["intelligence_index_version"] = 6
-        _, c = self.run_aa(pages=pages)
-        self.assertNotEqual(a["digest"], c["digest"])
-        self.assertNotEqual(a["digest"], self.collect()[1]["digest"])  # skipped vs ok
-
-    def test_page_cap_is_error(self):
-        code, prop = self.run_aa(pages=[aa_fixture(1)] * 10)
-        self.assertEqual((code, prop["bench"]["status"]), (1, "error"))
-        self.assertIn("has_more", prop["bench"]["detail"])
-        self.assertEqual(len(self.fake.calls), 10)
-        self.assertFalse(self.by(prop, "bench_changed"))
-
-    def test_http_errors_are_error_and_exit_1(self):
-        for exc, text in ((mc.urllib.error.HTTPError("u", 500, "x", {}, None), "HTTP 500"),
-                          (mc.urllib.error.HTTPError("u", 429, "x", {"Retry-After": "3600"}, None), "Retry-After 3600"),
-                          (TimeoutError("timed out"), "timed out"),
-                          (ValueError("bad json"), "bad json")):
-            code, prop = self.run_aa(fail=exc)
-            self.assertEqual((code, prop["bench"]["status"]), (1, "error"))
-            self.assertIn(text, prop["bench"]["detail"])
-        code, prop = self.run_aa(pages=[{"data": 3}])
-        self.assertEqual((code, prop["bench"]["status"]), (1, "error"))
-
-    def test_cli_all_failed_still_3_with_bench_error(self):
-        err = self.cli(os.path.join(FIX, "agy_error.txt"), code=1, err="not logged in")
-        code, _ = self.collect(openai=self.cli(code=2, err="x"), google=err, claude=self.cli(code=1, err="y"),
-                               key=AA_KEY, fetch=self.aa(fail=ValueError("x")))
-        self.assertEqual(code, 3)
-
-    def test_key_never_appears_anywhere(self):
-        for kw in ({}, {"fail": ValueError("rejected key " + AA_KEY)}):
-            self.run_aa(**kw)
-            blob = read(self.proposal) + read(os.path.join(self.state, "collect.log")) + self.printed
-            self.assertNotIn(AA_KEY, blob)
-        self.assertIn("bench=error", read(os.path.join(self.state, "collect.log")))
-
-        self.run_aa(fail=mc.urllib.error.HTTPError("u", 429, "x", {"Retry-After": AA_KEY}, None))
-        self.assertNotIn(AA_KEY, read(self.proposal))
-        self.assertIn("Retry-After ?", read(self.proposal))
-
-    def test_malformed_nested_aa_data_is_error(self):
-        row = aa_fixture(1)["data"][0]
-        for bad in ({"name": 5}, {"evaluations": [1]}, {"model_creator": [1]},
-                    {"artificial_analysis_intelligence_index_cost": {"cost_per_task": [1]}}):
-            page = {"data": [dict(row, **bad)], "pagination": {"has_more": False}}
-            code, prop = self.run_aa(pages=[page])
-            self.assertEqual((code, prop["bench"]["status"]), (1, "error"), bad)
-        code, prop = self.run_aa(pages=[{"data": [], "pagination": [1]}])
-        self.assertEqual((code, prop["bench"]["status"]), (1, "error"))
-
-    def test_merge_keeps_colliding_cli_entries(self):
-        a = {"kind": "new_model", "vendor": "openai", "id": "gpt-9.1"}
-        b = {"kind": "new_model", "vendor": "openai", "id": "gpt-9-1"}
-        aa = {"kind": "new_model", "vendor": "openai", "id": "gpt-9-1", "source": "artificial_analysis",
-              "aa": {"high": {}}, "release_date": "2099-01-01", "grades": {"high": "B"}}
-        out = mc.merge_new_models([a, b, aa])
-        self.assertEqual(len(out), 2)
-        self.assertEqual((out[0]["aa"], out[0]["grades"]), ({"high": {}}, {"high": "B"}))
-
-
-for _name in [n for n in dir(CollectTest) if n.startswith("test_")]:
-    setattr(BenchTest, _name, None)  # run only the bench tests here; the base tests already ran
+    def test_fetch_errors_redact_key_and_report_rate_limit(self):
+        cases = ((TimeoutError("timed out " + AA_KEY), "***"),
+                 (mc.urllib.error.HTTPError("u", 429, "x", {"Retry-After": "3600"}, None), "Retry-After 3600"))
+        for exc, expected in cases:
+            with self.subTest(exc=exc), mock.patch.object(mc, "aa_fetch_page", side_effect=exc):
+                status, body = mc.fetch_aa(AA_KEY, 5)
+                self.assertIsNone(body)
+                self.assertEqual(status["status"], "error")
+                self.assertIn(expected, status["detail"])
+                self.assertNotIn(AA_KEY, status["detail"])
 
 
 class PlanRemovedTest(unittest.TestCase):

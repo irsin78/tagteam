@@ -61,8 +61,7 @@ class CeilingTest(RouteBase):
                          else d["vendors"]["openai"].pop("max_effort", None))
 
     def test_a_raise_stops_at_the_limit(self):
-        self.bench({ASTRA: [self.b("index", 58, "high"), self.b("cost_per_task", 1.0, "high"),
-                            self.b("index", 59, "xhigh"), self.b("cost_per_task", 1.1, "xhigh")]})
+        self.models_edit(lambda d: d["defaults"]["openai"].update(S=[ASTRA + ":high"]))
         args = ("--author-vendor", "claude", "--grade", "S")
         self.assertPick(self.route("review", *args), ASTRA, "high")  # xhigh is never a grade's pick
         self.assertEqual(self.route("review", *args, "--raise-effort")[0], 4)  # above the limit high
@@ -72,8 +71,7 @@ class CeilingTest(RouteBase):
         self.assertIs(r["ask_user"], True)
 
     def test_the_limit_is_the_vendors_own(self):
-        self.bench({"claude-fable-5-2": [self.b("index", 70, "max"), self.b("cost_per_task", 5.0, "max"),
-                                          self.b("index", 60, "high"), self.b("cost_per_task", 4.0, "high")]})
+        self.override(defaults={"claude": {"S": ["claude-fable-5-2:high"]}})
         self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "high")
         # claude has no max_effort: a raise may go above high
         self.assertPick(self.route("design", "--grade", "S", "--raise-effort"), "claude-fable-5-2", "xhigh")
@@ -96,7 +94,7 @@ class CeilingTest(RouteBase):
 
     def test_no_max_effort_leaves_every_cell_to_a_user_effort(self):
         self.cap(None)
-        self.bench({ASTRA: [self.b("index", 59, "max"), self.b("cost_per_task", 0.1, "max")]})
+        self.override(defaults={"openai": {"S": [ASTRA + ":max", ASTRA + ":medium"]}})
         self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "S"), ASTRA, "medium")
         self.local({"roles": {"review": {"effort": "max"}}})
         self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "S"), ASTRA, "max")

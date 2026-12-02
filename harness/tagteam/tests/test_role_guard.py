@@ -585,13 +585,12 @@ class RoleGuardTest(GuardCase):
         self.assertEqual(lines[8], "TAGTEAM: task t8 - task 8 (route.py --task t8)")
         self.assertEqual(lines[9], "TAGTEAM: and 5 more")
 
-    def test_task_notice_comes_after_the_model_update_notice(self):
+    def test_task_notice_ignores_old_model_updates(self):
         self.proposal()
         self.tasks({"html": {"about": "pages", "base": "implement"}})
         lines = self.start_lines()
-        self.assertEqual(len(lines), 3)
-        self.assertIn("model update proposal", lines[1])
-        self.assertTrue(lines[2].startswith("TAGTEAM: task html"))
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[1].startswith("TAGTEAM: task html"))
 
     # pin notice (host-vendor spec 4): one line per roles.<role> pin in models.local.json
     def local(self, data):
@@ -763,44 +762,15 @@ class RoleGuardTest(GuardCase):
         self.assertEqual(r.returncode, 0)
         return r.stdout.strip().splitlines()
 
-    def test_notice_for_pending_proposal(self):
-        self.proposal(changes=2, errors=1)
-        lines = self.start_lines()
-        self.assertEqual(len(lines), 2)
-        self.assertRegex(lines[1], r"^TAGTEAM: model update proposal \(2 changes, 1 CLI errors, collected \d{4}-\d\d-\d\d\); "
-                                   r"orchestrator: load skill model-update\.$")
-
-    def test_no_notice_when_applied_worker_missing_or_broken(self):
-        self.assertEqual(len(self.start_lines()), 1)  # no proposal file
-        self.proposal(applied="d1")
-        self.assertEqual(len(self.start_lines()), 1)
-        self.proposal(changes=0, errors=0)
-        self.assertEqual(len(self.start_lines()), 1)  # nothing to report
-        self.proposal()
-        self.assertEqual(len(self.start_lines(env={"HARNESS_DELEGATE_RUN": "1"})), 1)
-        self.assertEqual(len(self.start_lines(payload={"session_id": "n", "agent_id": "a"})), 1)
-        with open(os.path.join(self.state, "model-update.json"), "w") as f:
-            f.write("{broken")
-        r = self.run_guard("SessionStart", {"session_id": "n"})
-        self.assertEqual((r.returncode, len(r.stdout.strip().splitlines())), (0, 1))
-
-    def test_applied_marker_states(self):
-        marker = os.path.join(self.state, "model-update.applied")
-        self.proposal()
-        self.assertEqual(len(self.start_lines()), 2)  # no marker: not applied
-        for body in ("{broken", "[1]", "{}"):
-            with open(marker, "w") as f:
-                f.write(body)
-            self.assertEqual(len(self.start_lines()), 1, body)  # unreadable marker: silent
-        os.remove(marker)
-        os.mkdir(marker)  # exists but cannot be read as a file
-        self.assertEqual(len(self.start_lines()), 1)
-
-    def test_stale_collection_warning(self):
-        self.proposal(created="2020-01-01T00:00:00Z")
-        lines = self.start_lines()
-        self.assertEqual(len(lines), 2)
-        self.assertRegex(lines[1], r"^TAGTEAM: model list not collected for \d+ days; check the scheduled task")
+    def test_session_start_ignores_legacy_and_cli_model_diagnostics(self):
+        for schema in (1, 2):
+            with self.subTest(schema=schema):
+                path = os.path.join(self.state, "model-update.json")
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump({"schema": schema, "created": "2020-01-01T00:00:00Z",
+                               "cli": {"openai": {"status": "error"}},
+                               "changes": [{"kind": "new_model"}]}, f)
+                self.assertEqual(len(self.start_lines()), 1)
 
     def test_slash_command_prefix_is_ignored_before_the_marker(self):
         self.prompt("/plan HARNESS ROLE: DELEGATE\nwork", sid="p1")
@@ -1031,10 +1001,9 @@ class AgyGuardTest(GuardCase):
         with open(os.path.join(self.state, "model-update.json"), "w", encoding="utf-8") as f:
             json.dump({"schema": 1, "created": created, "cli": {}, "digest": "d", "changes": [{"kind": "new_model"}]}, f)
         msg = self.out(self.agy("session_start"))["injectSteps"][0]["systemMessage"]["systemMessage"].split("\n")
-        self.assertEqual(len(msg), 3)
+        self.assertEqual(len(msg), 2)
         self.assertIn("role=pending host=agy", msg[0])
-        self.assertIn("model update proposal", msg[1])
-        self.assertEqual(msg[2], "TAGTEAM: task html - pages (route.py --task html)")
+        self.assertEqual(msg[1], "TAGTEAM: task html - pages (route.py --task html)")
         # a worker gets no notices
         msg = self.out(self.agy("session_start", env=self.WORKER))["injectSteps"][0]["systemMessage"]["systemMessage"]
         self.assertEqual(msg, "TAGTEAM: role=worker host=agy")
@@ -1825,7 +1794,6 @@ class UpdateNoticeTest(unittest.TestCase):
             with mock.patch.object(role_guard.subprocess, "run", side_effect=effect), \
 \
                     mock.patch.object(role_guard, "update_notice", side_effect=lambda *a, f=role_guard.update_notice: f(self.folder)), \
-                    mock.patch.object(role_guard, "model_update_notice", return_value=None), \
                     mock.patch.object(role_guard, "task_notice", return_value=[]), \
                     mock.patch.object(role_guard, "pin_notice", return_value=[]), \
                     mock.patch.object(role_guard, "role_of", return_value=None):

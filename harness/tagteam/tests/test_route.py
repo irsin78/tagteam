@@ -58,6 +58,12 @@ class RouteBase(unittest.TestCase):
         with open(os.path.join(self.cfg, "models.local.json"), "w", encoding="utf-8") as f:
             json.dump(data, f)
 
+    def override(self, **fields):
+        models = route.load_json(os.path.join(self.cfg, "models.json"), True)
+        path = os.path.join(self.cfg, "models.override.json")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(dict(schema=1, base_fingerprint=route.grading.base_fingerprint(models), **fields), f)
+
     def bench(self, models):
         with open(os.path.join(self.cfg, "bench.local.json"), "w", encoding="utf-8") as f:
             json.dump({"schema": 1, "models": models}, f)
@@ -135,7 +141,7 @@ class RouteTest(RouteBase):
         self.assertIn("author_vendor_excluded:claude", r["reason"])
         self.assertIn("differs from author vendor claude", r["notice"])
         r = self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium", "session")
-        self.assertEqual((r["grade"], r["reason"][-1]), ("C", "bench:none"))
+        self.assertEqual(r["grade"], "C")
         r = self.assertPick(self.route("translate"), "gemini-4-hydrogen", "medium", "run")
         self.assertNotIn("--read-only", r["launch"]["command"])
 
@@ -159,14 +165,14 @@ class RouteTest(RouteBase):
     def test_user_override(self):
         self.local({"roles": {"implement": {"model": "claude-opus-5-5", "effort": "xhigh"}}})
         r = self.assertPick(self.route("implement"), "claude-opus-5-5", "xhigh")
-        self.assertEqual(r["reason"], ["user_override", "bench:none"])
+        self.assertEqual(r["reason"], ["user_override"])
         self.assertEqual(r["grade"], "S")  # grade of the chosen pair, not of the role
         self.local({"roles": {"implement": {"model": "claude-opus-5-5"}}})
         self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")  # lowest effort that qualifies for the grade
         self.local({"roles": {"implement": {"model": "claude-opus-5-5"}},
                     "models": {"claude-opus-5-5": {"enabled": False}}})
         r = self.assertPick(self.route("implement"), "claude-fable-5-2", "low")  # B starts at Opus: the next ladder cell
-        self.assertEqual(sorted(r["reason"]), ["bench:none", "default", "override_unusable"])
+        self.assertEqual(sorted(r["reason"]), ["default", "override_unusable"])
 
     def test_override_same_vendor_as_author(self):
         self.local({"roles": {"review": {"model": "claude-opus-5-5"}}})
@@ -508,74 +514,20 @@ class RouteTest(RouteBase):
         self.assertPick(self.route("read"), "claude-fable-5-2", "medium")  # C without Sonnet and Opus: Fable medium (S)
         self.local({"models": {"claude-opus-5-5": {"enabled": False}}, "roles": {"implement": {"model": "claude-sonnet-5-5"}}})
         r = self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")  # nothing qualifies for B: its top effort
-        self.assertEqual(r["reason"], ["user_override", "bench:none"])
+        self.assertEqual(r["reason"], ["user_override"])
 
-    # the pick of grading.py through pick_grade(), with synthetic numbers on the shipped grading block
-    def test_the_pick_is_the_cheapest_qualifying_cell(self):
-        self.bench({"claude-opus-5-5": [self.b("index", 48, "medium"), self.b("cost_per_task", 2.4, "medium"),
-                                        self.b("index", 52, "high"), self.b("cost_per_task", 3.4, "high")],
-                    "claude-fable-5-2": [self.b("index", 54, "low"), self.b("cost_per_task", 3.1, "low")]})
-        r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
-        self.assertIn("bench:local", r["reason"])
-        self.assertPick(self.route("design"), "claude-fable-5-2", "low")  # Opus high qualifies for A too but costs more
-
-    def test_ties_go_to_the_higher_index_then_models_json_order(self):
-        self.bench({"claude-opus-5-5": [self.b("index", 45, "medium"), self.b("cost_per_task", 2.0, "medium")],
-                    "claude-fable-5-2": [self.b("index", 54, "low"), self.b("cost_per_task", 2.0, "low")]})
+    def test_project_order_then_next_usable_candidate(self):
+        self.override(defaults={"claude": {"B": ["claude-opus-5-5:high", "claude-fable-5-2:low"]}})
+        result = self.assertPick(self.route("implement"), "claude-opus-5-5", "high")
+        self.assertIn("models:project_override", result["reason"])
+        self.local({"models": {"claude-opus-5-5": {"enabled": False}}})
         self.assertPick(self.route("implement"), "claude-fable-5-2", "low")
-        self.bench({"claude-opus-5-5": [self.b("index", 45, "medium"), self.b("cost_per_task", 2.0, "medium")],
-                    "claude-fable-5-2": [self.b("index", 45, "low"), self.b("cost_per_task", 2.0, "low")]})
-        self.assertPick(self.route("implement"), "claude-fable-5-2", "low")  # listed first
-
-    def test_a_cell_without_cost_only_when_no_qualifying_cell_has_one(self):
-        self.bench({"claude-opus-5-5": [self.b("index", 48, "medium"), self.b("cost_per_task", 5.0, "medium")],
-                    "claude-fable-5-2": [self.b("index", 54, "low")]})
-        self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")  # costed beats unknown
-        self.bench({"claude-opus-5-5": [self.b("index", 48, "medium")], "claude-fable-5-2": [self.b("index", 54, "low")]})
-        self.assertPick(self.route("implement"), "claude-fable-5-2", "low")  # no cost anywhere: the higher index
-
-    def test_an_indexed_cell_beats_the_unscored_ladder(self):
-        self.bench({"claude-opus-5-5": [self.b("index", 49, "high")]})  # the ladder's first B cell is Opus medium
-        self.assertPick(self.route("implement"), "claude-opus-5-5", "high")
-
-    def test_xhigh_and_max_are_never_picked_by_a_grade(self):
-        self.bench({"claude-fable-5-2": [self.b("index", 70, "max"), self.b("cost_per_task", 0.01, "max"),
-                                          self.b("index", 70, "xhigh"), self.b("cost_per_task", 0.01, "xhigh")],
-                    "claude-opus-5-5": [self.b("index", 48, "medium"), self.b("cost_per_task", 2.4, "medium")]})
-        for role, grade in (("implement", None), ("design", "S")):
-            r = self.route(role, *(("--grade", grade) if grade else ()))[1]
-            self.assertNotIn(r["effort"], ("xhigh", "max"), (role, r))
-
-    def test_a_floor_or_rule_keeps_a_cheap_cell_out(self):
-        # Sonnet high clears the B floor but B starts at Opus; it is the cheapest C cell
-        self.bench({"claude-sonnet-5-5": [self.b("index", 45, "high"), self.b("cost_per_task", 0.5, "high")]})
-        self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
-        self.assertPick(self.route("read"), "claude-sonnet-5-5", "high")
-        # C excludes claude's low and the bottom model; D is the bottom model without low
-        self.bench({"claude-sonnet-5-5": [self.b("index", 30, "low"), self.b("cost_per_task", 0.01, "low")],
-                    "claude-haiku-5-5": [self.b("index", 30, "high"), self.b("cost_per_task", 0.02, "high"),
-                                         self.b("index", 20, "low"), self.b("cost_per_task", 0.001, "low"),
-                                         self.b("index", 24, "medium"), self.b("cost_per_task", 0.09, "medium")]})
-        self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium")
-        self.assertPick(self.route("read", "--grade", "D"), "claude-haiku-5-5", "high")  # cheaper than medium here
-        # a cell below the C floor is not C
-        self.bench({"claude-sonnet-5-5": [self.b("index", 25, "medium"), self.b("cost_per_task", 0.01, "medium")]})
-        self.assertPick(self.route("read"), "claude-sonnet-5-5", "high")
-
-    def test_a_better_cell_at_about_the_same_cost_is_not_taken(self):
-        # the pick is the cheapest qualifying cell; the old caps and upgrade rule are gone
-        grading = route.load_json(os.path.join(self.cfg, "models.json"), True)["grading"]
-        self.assertFalse({"caps", "upgrade_cost_ratio"} & set(grading))
-        self.bench({"claude-opus-5-5": [self.b("index", 48, "medium"), self.b("cost_per_task", 2.4, "medium"),
-                                        self.b("index", 51, "high"), self.b("cost_per_task", 2.5, "high")]})
-        r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
-        self.assertFalse([x for x in r["reason"] if x.startswith(("upgrade", "raised"))])
 
     def test_tier3_uses_defaults_then_order(self):
         # scores exist only for other efforts: the cells are unscored, the committed ladder decides
         self.bench({"claude-sonnet-5-5": [self.b("index", 70, "max"), self.b("cost_per_task", 1.0, "low")]})
         r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
-        self.assertIn("bench:none", r["reason"])
+        self.assertNotIn("models:project_override", r["reason"])
         # defaults gone: the committed grade closest to the requested one, the weaker model, the lower effort
         self.models_edit(lambda d: d.pop("defaults"))
         self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
@@ -589,11 +541,10 @@ class RouteTest(RouteBase):
                                                               "claude-haiku-5-5")}})
         self.assertPick(self.route("implement"), "gpt-6.2-sol", "low")  # openai: B cells at B first, the weaker model
 
-    def test_bench_uses_only_the_actual_effort(self):
-        # sonnet at low is C: a score there must not make it a B candidate
-        self.bench({"claude-sonnet-5-5": [self.b("index", 99, "low"), self.b("cost_per_task", 0.01, "low")]})
+    def test_valid_legacy_bench_is_ignored(self):
+        self.bench({"claude-fable-5-2": [self.b("index", 99, "low"), self.b("cost_per_task", 0.01, "low")]})
         r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
-        self.assertIn("bench:none", r["reason"])
+        self.assertNotIn("models:project_override", r["reason"])
 
     def test_broken_bench_file_is_empty(self):
         for text in ("{not json", "[1]", '{"models": 3}', '{"models": {"claude-haiku-5-5": 5}}'):
@@ -601,7 +552,7 @@ class RouteTest(RouteBase):
                 with open(os.path.join(self.cfg, "bench.local.json"), "w", encoding="utf-8") as f:
                     f.write(text)
                 r = self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
-                self.assertIn("bench:none", r["reason"])
+                self.assertNotIn("models:project_override", r["reason"])
 
     def test_one_registered_version_per_model_family(self):
         """Only the newest version of a family is registered: an older one goes to `unregistered` (superseded)."""
@@ -618,9 +569,8 @@ class RouteTest(RouteBase):
     def test_registry(self):
         with open(os.path.join(TAGTEAM, "models.json"), encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual(data["grading"]["floors"], {"S": 55, "A": 52, "B": 40, "C": 26})
+        self.assertEqual(set(data["grading"]), {"efforts", "excluded"})
         self.assertEqual(data["grading"]["efforts"], ["low", "medium", "high"])
-        self.assertEqual(set(data["grading"]), {"efforts", "floors", "bottom", "rules"})
         for mid, m in data["models"].items():
             self.assertIn(m["vendor"], data["vendors"], mid)
             self.assertNotIn("grade", m, mid)
@@ -633,7 +583,7 @@ class RouteTest(RouteBase):
             if m["vendor"] == "google":
                 self.assertTrue(m.get("label"), mid)
             self.assertNotIn("bench", m, mid)
-            self.assertLessEqual(set(m), {"vendor", "grades", "label", "maker", "pool", "cli_id", "aa_slug", "fallback_only", "min_plan"}, mid)
+            self.assertLessEqual(set(m), {"vendor", "grades", "label", "maker", "pool", "cli_id", "fallback_only", "min_plan"}, mid)
             self.assertIn(m.get("min_plan", "free"), ("free", "pro", "ultra"), mid)
             self.assertIn(route.model_maker(m), data["vendors"], mid)
             self.assertTrue(isinstance(route.model_pool(m), str) and route.model_pool(m), mid)
@@ -1088,8 +1038,8 @@ class AskUserTest(RouteBase):
         # --grade alone is the author's grade as given: no raise
         r = self.route("review", "--author-vendor", "claude", "--grade", "S")[1]
         self.assertEqual((r["grade"], r["ask_user"]), ("S", False))
-        # the author's grade is computed from the bench when there is one
-        self.bench({"claude-opus-5-5": [self.b("index", 53, "medium"), self.b("cost_per_task", 2.0, "medium")]})
+        # the author's grade comes from the effective project settings
+        self.override(grades={"claude-opus-5-5": {"medium": "A"}})
         self.assertEqual(self.route("review", *author)[1]["grade"], "A")
         # an author cell below every grade is reviewed at D
         r = self.route("review", "--author-model", "claude-haiku-5-5", "--author-effort", "low")[1]

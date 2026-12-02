@@ -423,14 +423,13 @@ class PlanNamedTest(PlanBase):
             with self.subTest(named):
                 self.local({"plans": {"google": named}})
                 code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
-                # no bench: defaults.google.S puts gemini-4-neon:high before Carbon
+                # defaults.google.S puts gemini-4-neon:high before Carbon
                 self.assertEqual((code, r["model"], r["effort"]), (0, "gemini-4-neon", "high"))
                 self.assertNotIn("plan_free_last:google", r["reason"])
-                self.bench({"gemini-4-neon": [self.b("index", 59, "high"), self.b("cost_per_task", 3.0, "high")],
-                            CARBON: [self.b("index", 60, "high"), self.b("cost_per_task", 2.0, "high")]})
+                self.override(defaults={"google": {"S": [CARBON + ":high", "gemini-4-neon:high"]}})
                 code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
-                self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "high"))  # the cheaper S cell
-                os.remove(os.path.join(self.cfg, "bench.local.json"))
+                self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "high"))  # the first override entry
+                os.remove(os.path.join(self.cfg, "models.override.json"))
         for named in ("pro", "free"):
             with self.subTest(named):
                 self.local({"plans": {"google": named}})
@@ -551,7 +550,7 @@ class AcceptanceTwoTest(PlanBase):
 
     def test_carbon_stays_unpicked_when_the_list_does_not_offer_it_at_that_effort(self):
         self.local({"available": {"google": {"ids": PRO_IDS + ["gemini-4-carbon-low"]}}})
-        self.bench({CARBON: [self.b("index", 54.2, "low"), self.b("cost_per_task", 3.0, "low")]})
+        self.override(defaults={"google": {"A": [CARBON + ":low"]}})
         code, r = self.go("--role", "design", "--grade", "A", "--json", "--host", "agy")
         self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "low"))  # Carbon low is grade A
         code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
@@ -665,7 +664,7 @@ class TableUnchangedTest(PlanBase):
         return dict(self.pro(), **self.parse(ULTRA_DIFF_TEXT))
 
     def ultra_named(self):
-        """Named ultra with no list: neon is offered too and heads defaults.google.A and S, so Carbon is chosen only by the bench."""
+        """Named ultra with no list: neon is offered too and heads defaults.google.A and S, so Carbon needs a different ladder."""
         return dict(self.pro(), **self.parse(ULTRA_NAMED_DIFF_TEXT))
 
     def test_frozen_tables_are_sound(self):
@@ -729,8 +728,7 @@ class TableUltraCarbonTest(TableUnchangedTest):
         """Overrides the shipped-registry test: named pro is below Carbon's ultra, so Carbon stays out."""
         self.local({"plans": {"google": "pro"}}, stamp=False, plan_default=False)
         self.assertTrue(route.Router(self.models(), {"plans": {"google": "pro"}}, {}).plan_below(CARBON))
-        self.bench({"gemini-4-neon": [self.b("index", 59, "high"), self.b("cost_per_task", 2.0, "high")],
-                    CARBON: [self.b("index", 60, "high"), self.b("cost_per_task", 3.0, "high")]})
+        self.override(defaults={"google": {"S": [CARBON + ":high", "gemini-4-neon:high"]}})
         self.assertNotIn(CARBON, "".join(self.grid().values()))
 
 

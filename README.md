@@ -13,8 +13,8 @@ What it adds to a project:
 - A launcher that runs another vendor's CLI as a worker and checks which model really answered.
 - One hook that enforces the rules text cannot enforce: workers do not commit, push or open sessions, and a session is
   never opened without model and effort.
-- Three skills: `cycle` (how the orchestrator runs a mission), `model-update` (how a changed model list is applied) and
-  `tagteam-update` (how an installed project is updated from its tagteam checkout, when you ask).
+- Two skills: `cycle` (how the orchestrator runs a mission) and `tagteam-update` (how an installed project is updated
+  from its tagteam checkout, when you ask).
 
 It does not ship a service, a UI or a message relay (scope and known gaps: [docs/design.md](docs/design.md)).
 
@@ -24,9 +24,10 @@ It does not ship a service, a UI or a message relay (scope and known gaps: [docs
   `.claude/tagteam/` (including `models.json`) and `.codex/agents`; in `.claude/settings.json` they replace only tagteam's
   own hook handlers (your other hooks stay; the original is backed up first). Customizations in the overwritten files are lost. **Commit or back up your project
   first.** Put per-machine changes in `.claude/tagteam/models.local.json`.
-- Kept as they are: `models.local.json`, `bench.local.json`, the machine-local `.codex/hooks.json`, other keys of
+- Kept as they are: `models.local.json`, `models.override.json`, the machine-local `.codex/hooks.json`, other keys of
   `settings.json`, and your `AGENTS.md` from the heading `## Project policy` down. An existing `AGENTS.md` without that
-  heading is kept whole under a new one. Full rules: [manual section 1](docs/manual.md#1-install-and-update).
+  heading is kept whole under a new one. An update removes the legacy benchmark file from the target project after
+  installing the new router. [Manual section 1](docs/manual.md#1-install-and-update)
 - The git check in the launcher and the role hook are accident checks, not a security boundary ([design section
   5](docs/design.md#5-enforcement)).
 
@@ -63,10 +64,8 @@ also runs the CLI once and uses tokens.
 
 A daily check of the vendors' model lists is set up by install and `--update` unless the Project policy line
 `Model list check: off` says otherwise. It is one task per machine, shared by all projects: every day it fetches the CLI
-lists once into `~/.tagteam/cache/` and writes them straight into each registered project's `available` lists (no approval
-needed); benchmark data is fetched only when its cache is older than 6 days, so about weekly, and changes that concern
-`models.json` (scores, new models, grades) go into a proposal for the orchestrator. `python3 install.py <project dir> --schedule`
-or `--unschedule` does it by hand (manual [section 8.2](docs/manual.md#82-scheduling)).
+lists once into `~/.tagteam/cache/` and refreshes each registered project's `available` lists. Run
+`python3 install.py <project dir> --schedule` or `--unschedule` to manage it by hand. [Manual section 8.2](docs/manual.md#82-scheduling)
 
 ## What is in this repository
 
@@ -75,7 +74,7 @@ or `--unschedule` does it by hand (manual [section 8.2](docs/manual.md#82-schedu
 | `install.py` | (not installed) | install, update, check, schedule |
 | `AGENTS.md.template`, `CLAUDE.md.template` | `AGENTS.md`, `CLAUDE.md` | the instruction file and a one-line import of it |
 | `harness/claude/` | `.claude/` | hook settings, worker agent definitions |
-| `harness/skills/` | `.claude/skills/` | the `cycle`, `model-update` and `tagteam-update` procedures |
+| `harness/skills/` | `.claude/skills/` | the `cycle` and `tagteam-update` procedures |
 | `harness/codex/` | `.codex/` | hook settings, worker agent definitions |
 | `harness/agy/` | `.agents/hooks.json` | hook wiring for `agy`: only the `tagteam` key is written, per machine and git-ignored |
 | `harness/tagteam/` | `.claude/tagteam/` | `route.py`, `run.py`, `role_guard.py`, `models_collect.py`, `models.json` |
@@ -90,14 +89,6 @@ or `--unschedule` does it by hand (manual [section 8.2](docs/manual.md#82-schedu
 | [docs/design.md](docs/design.md) | principles, scope, enforcement and its limits, grading, known gaps |
 | [docs/platform/windows.md](docs/platform/windows.md), [macos.md](docs/platform/macos.md), [linux.md](docs/platform/linux.md) | platform notes |
 | [AGENTS.md.template](AGENTS.md.template) | the rules themselves and the term table |
-
-## Benchmark data
-
-Optional. With a benchmark API key in the environment variable `TAGTEAM_AA_API_KEY`, install writes model scores and
-prices to `.claude/tagteam/bench.local.json` (machine-local, git-ignored), and the machine's collector job proposes updates when that data changes (fetched about weekly). The key is
-never stored: the collector leaves it out of every child process and blanks it in everything it writes.
-Without a key, routes follow the `defaults` lists and the model order in `models.json`. Data source and its attribution
-terms: [manual section 8](docs/manual.md#8-keeping-the-model-list-current).
 
 ## License
 

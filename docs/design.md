@@ -58,8 +58,8 @@ tagteam addresses these with a few mechanisms and keeps the rest as plain text a
 |---|---|
 | Installs one rule file, one hook, two skills, worker definitions and the scripts into a project, and updates them without touching project policy or machine-local files | No daemon, server, GUI or message relay between sessions (each host's own follow-up tools are used) |
 | Chooses model and effort per role, substitutes another vendor (or an agy-served stand-in) when a quota is exhausted, keeps review independent of the author's maker | No automatic change to `models.json`; a person or the orchestrator applies a proposal |
-| Runs a worker through another vendor's CLI and verifies the model that answered | No cost accounting; the benchmark's cost per task only orders the cells of a grade, it is not a budget |
-| Keeps the available-model lists current daily and proposes model and benchmark updates | No sandbox or security boundary against a hostile worker |
+| Runs a worker through another vendor's CLI and verifies the model that answered | No cost accounting or budget tracking |
+| Keeps the available-model lists current daily | No sandbox or security boundary against a hostile worker |
 | | No adapter for CLIs of other companies as workers (section 10), no uninstaller, no multi-user coordination beyond `Push mode` in AGENTS.md |
 
 ## 4. Components
@@ -77,9 +77,9 @@ computes.
 | State | `harness/tagteam/state.py` | locates, creates and migrates the state folder; every script asks it |
 | Router | `harness/tagteam/route.py` | model, effort and launch method per role |
 | Launcher | `harness/tagteam/run.py` | one worker through another vendor's CLI, model check, exhaustion detection, git check |
-| Collector | `harness/tagteam/models_collect.py` | model lists, benchmark values, proposal file |
+| Collector | `harness/tagteam/models_collect.py` | CLI availability, shared CLI cache, project diagnostics |
 | Data | `harness/tagteam/models.json` | vendors, roles, models, grades, defaults, and an `orchestrators` block for a model that can only orchestrate (agy's built-in one): the router compares it as a stated model and effort, and the launcher never starts it |
-| Skills | `harness/skills/` | `cycle` (its `hosts.md` holds the per-host worker handling), `model-update`, `tagteam-update` (user-invoked); installed to `.claude/skills` and `.agents/skills` |
+| Skills | `harness/skills/` | `cycle` (its `hosts.md` holds the per-host worker handling), `tagteam-update` (user-invoked); installed to `.claude/skills` and `.agents/skills` |
 | Worker definitions | `harness/claude/agents`, `harness/codex/agents` | fixed model and effort, limited tools |
 | Installer | `install.py` | install, update (merges only tagteam's Claude hooks, records the install source and version), check, repair Codex hooks, schedule (not installed) |
 ## 5. Enforcement
@@ -207,38 +207,15 @@ keeps the reasons.
 
 ### 7.1 Grades
 
-A grade is a rung of a ladder: each grade is the cheapest (model, effort) cell that is good enough for it. The rules are the
-`grading` block of `models.json` (manual section 5), our own settings, not vendor figures, applied by
-`harness/tagteam/grading.py` to the Artificial Analysis index and cost per task at that effort:
+A grade states the capability required for a unit of work. The distributed `models.json` records the grade of each
+registered model and effort pair and an ordered list of eligible pairs for each vendor and grade. The router starts with
+the first eligible pair it can use. A cell's own grade is the highest grade it qualifies for, or `null` when ungraded.
+Normally the ladders use low, medium and high effort. Higher efforts remain available through an explicit raise or pin,
+subject to the vendor's effort limit for a raise.
 
-| Grade | Index at least | Further conditions | Picks (benchmark of 2026-11-29): Claude / OpenAI / Google |
-|---|---|---|---|
-| S | 55 | none | fable medium / astra medium / neon high |
-| A | 52 | none | fable low / sol medium / neon medium |
-| B | 40 | claude from Opus up, openai from Sol up | opus medium / sol low / hydrogen medium |
-| C | 26 | not a maker's bottom model; claude and openai not at low | sonnet medium / terra medium / hydrogen low |
-| D | none | only the bottom model (claude, openai), not at low | haiku medium / luna medium / none |
-
-The reasons:
-
-- **The cheapest qualifying cell, not the best one.** The earlier rule took the highest index within a cost ceiling, so a
-  B review could land on a top model at low effort and spend the top model's subscription quota. A grade states what is
-  enough; any cell above it that costs more is waste. Ties go to the higher index, then `models.json` order.
-- **xhigh and max are left out** of what a grade picks (`grading.efforts`: low, medium, high). They cost several times
-  medium for a few index points and spend a subscription by reasoning length. They stay reachable by an explicit raise or an
-  effort the user fixes.
-- **B starts at Opus and Sol.** A cheaper model can clear the B index at a high effort, but implementation and reviews of
-  implementation need the stronger model's judgement, not a long reasoning run of a weaker one.
-- **C and D leave out low** for claude and openai, where low reasoning drops too much for reading and checking; **C leaves out
-  the bottom models** (haiku, luna, flash) so bulk reading keeps its conclusions; **D** is only the bottom models, for work
-  that needs no judgement; google has no D.
-
-A cell's own grade (`grades` in `models.json`) is the highest grade it qualifies for, also at xhigh and max (for comparing
-a raise), or none. The benchmark values live only in the machine-local `bench.local.json` and are not committed; `grades` and
-the ladders `defaults.<vendor>.<grade>` (the qualifying cells, the pick first) are the committed result, so routing works
-without benchmark data. The collector reports `grade_changed` when a fresh index gives a cell another grade and
-`pick_changed` when a ladder's pick would move; the `model-update` skill proposes the ladder change and updates `defaults`
-only after the user confirms.
+The optional project override supplies replacement grades and ladders against a fingerprint of the distributed baseline.
+Both files use model IDs and effort names. Source-specific measurements and grading rules belong to the tool that produces
+the data. The router applies the same eligibility checks to distributed and project-supplied settings.
 
 **Raises.** A unit starts at the grade its difficulty calls for (a review: the author's grade) and is never raised ahead of
 time. The router never raises on its own: a vendor without a qualifying cell hands the slot to another vendor at the same
@@ -250,10 +227,8 @@ not, since a design may well need more than the orchestrator is.
 
 ### 7.2 Why the choice is ordered this way
 
-- Only a benchmark value at exactly the candidate's effort is used, because values at other efforts would skew a
-  comparison.
-- The order of models in `models.json` carries meaning: earlier means stronger within a vendor. The rule B uses it ("from
-  Opus up"), the router uses it to keep a native Claude session from outranking its orchestrator, and as the last tie-break.
+- The order of models in `models.json` carries meaning: earlier means stronger within a vendor. The router uses this order to
+  keep a native Claude session within the orchestrator cap and to resolve ties.
   When the orchestrator's model or effort is exceeded, the pick stays and the launch moves to `run.py`.
 - A candidate is usable only if the plan allows the vendor and the model (`min_plan`: a model above the vendor's plan is never
   routed), the model is not hidden, and the vendor CLI lists it. The
@@ -270,11 +245,8 @@ not, since a design may well need more than the orchestrator is.
   planning half, and nothing else watches its comparison of reports with diffs. A pinned reviewer below A is
   replaced, and a task preference is judged against the raised grade.
 - A vendor may set `max_effort` (an effort word) in `models.json`, and the router then drops that vendor's cells above it from
-  the candidates. The reason is quota: a subscription is spent by effort (how long the model reasons), while
-  the choice by grade and cost reads the benchmark's cost per task, which can be low for a model that reasons a lot. A grade
-  no longer picks above high, so the limit now bounds what an effort raise (`--raise-effort`) can reach. `openai` carries
-  `"max_effort": "high"`. An effort the user fixed (`roles.<role>.effort`, a task's `effort`) is not
-  limited: the user asked for it.
+  the candidates. This limit controls subscription usage as reasoning effort increases. `openai` carries
+  `"max_effort": "high"`. An effort explicitly set by the user for a role or task can exceed that limit.
 - Design, implementation and reading stay with the host vendor (the first vendor of `hosts.<host>`), because the user chose that
   host. So the author's maker is excluded only from a
   review; a free plan does not move the host vendor last for these roles; and a `roles.<role>` pin of another vendor applies
@@ -296,27 +268,25 @@ instead of relaxing independence.
 
 A rule written for one model's repeated mistake ends with `[fix: <reason> / remove when <condition>]`; the command that
 lists them is in manual [section 10](manual.md#10-model-compensation-rules). Add a rule only after the mistake has been
-seen, with its removal condition. After a model change (the `model-update` skill lists them when the default route moves),
+seen, with its removal condition. After a routing change,
 test each condition and delete the rules whose condition holds. A rule that fits no single model has no tag. Old caution
 does not accumulate: a rule nobody can explain is not kept "just in case".
 
 ## 9. Model list maintenance
 
-Commands and the apply procedure: manual [section 8](manual.md#8-keeping-the-model-list-current). Daily, one scheduled script per machine
-asks each vendor CLI for its model list and, with an Artificial Analysis API key and a cache older than 6 days (so about
-weekly), fetches scores and prices, once, into a cache shared by every project on the machine (`~/.tagteam/cache/`). From
-that cache (no further network call) it writes each registered project's `available` lists, which are facts about the
-machine and need no approval, and its proposal, which covers only `models.json` matters; the router treats a list older than
-3 days as unknown. The `model-update` skill applies each change kind by a fixed rule (automatic for benchmark values; held for deletions and for a default-route change that lacks two agreeing sources, a probe run and
-passing route tests). So the update path needs no model, the collector cannot change a route, and only `models.json`
-changes. Claude Code lists model families, not versions. Data from Artificial Analysis must be credited; the README and the
-collector carry the notice.
+One scheduled script per machine asks each vendor CLI for its model list and refreshes the shared CLI cache. It updates
+each registered project's validated `available` lists. The router treats lists older than three days as unknown. The
+collector's diagnostics capture differences between the CLI lists and the registered models. Claude Code reports model
+families, so the collector maps them to the project's registered IDs.
+
+The distributed model file supplies the baseline for all installs. A project can share a compatible override through its
+Git repository. The manual covers the collector commands, scheduling and cache. [Manual section 8](manual.md#8-keeping-the-model-list-current)
 
 ## 10. Known gaps
 
 | Gap | Effect | Status |
 |---|---|---|
-| No `run.py` adapter for CLIs of other companies (for example xAI) | such models cannot be launched as workers; the collector can still compare their benchmarks through `aa_creator` | open |
+| No `run.py` adapter for CLIs of other companies (for example xAI) | such models cannot be launched as workers | open |
 | Claude `/model` output differs by plan | availability on other plans is unconfirmed | open |
 | macOS and Linux: unconfirmed are the sleep and missed-run behaviour of the daily job, the desktop app's tool name, interactive Codex on macOS, other Linux distributions and CPUs | the daily job may skip days on a machine that sleeps or is off; the lists then go stale after 3 days | open; [platform/macos.md](platform/macos.md) and [platform/linux.md](platform/linux.md) |
 | agy: unconfirmed are whether "always allow" covers the same command with other arguments, how many approvals a mission needs, hook loading in an untrusted folder, and `ask` on `invoke_subagent`; interactive behaviour was observed once on Linux and once on Windows | commands ask for approval often enough that the user has to stay present; the rest may differ between machines | open; [hosts.md](../harness/skills/cycle/hosts.md#agy-notes) note 8 lists them |

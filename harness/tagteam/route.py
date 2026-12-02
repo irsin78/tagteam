@@ -4,7 +4,7 @@
 Options: `route.py --help`. Launch kinds (session, subagent, run) and what each host does with them: skill
 `cycle`, hosts.md. Grading and routing rules: docs/design.md, section 7.
 
-Grades come from grading.py over models.json `grading` (a grade picks its cheapest qualifying cell; never a higher grade,
+Grades and selection order come from the installed models.json and an optional compatible project override (never a higher grade,
 a higher effort, xhigh or max by itself). A review needs the author's grade (--grade, or --author-model with --author-effort,
 whose cell grade is then the base); on --host agy it is at least A. Raises are explicit: --grade above the role's grade (a
 review: the author's) or --raise-effort; each is stated in the notice and tagged raised: in the reason, and ask_user is true
@@ -151,14 +151,16 @@ def write_exhausted(path, vendors):
     os.replace(tmp, path)
 
 
-def read_bench(cdir):
-    """bench.local.json -> {model id: [entries]}. Missing or broken file = empty."""
+def read_model_override(cdir, models):
+    path = os.path.join(cdir, grading.OVERRIDE_FILE)
     try:
-        with open(os.path.join(cdir, "bench.local.json"), encoding="utf-8") as f:
-            models = json.load(f).get("models")
-    except (OSError, ValueError, AttributeError):
-        return {}
-    return {k: v for k, v in models.items() if isinstance(v, list)} if isinstance(models, dict) else {}
+        with open(path, encoding="utf-8") as f:
+            return grading.apply_override(models, json.load(f))
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as exc:
+        print("route.py: %s ignored: %s; using installed models.json" % (path, exc), file=sys.stderr)
+    return models
 
 
 def model_efforts(model):
@@ -286,28 +288,20 @@ def cli_present(vendor, cfg):
 
 
 class Router:
-    def __init__(self, models, local, exhausted, bench=None, root=None):
-        self.m, self.local, self.exh, self.bench_data = models, local, exhausted, bench or {}
+    def __init__(self, models, local, exhausted, root=None, *, installed=None):
+        self.m, self.local, self.exh = models, local, exhausted
+        self.installed = models if installed is None else installed
         self.root = root or root_dir()
         self.order = {mid: i for i, mid in enumerate(models["models"])}
         for name, cfg in (models.get("vendors") or {}).items():
             if isinstance(cfg, dict) and "max_effort" in cfg and cfg["max_effort"] not in EFFORTS:
                 raise ConfigError("vendors.%s.max_effort must be one of %s" % (name, ", ".join(EFFORTS)))
 
-    def bench(self, mid, metric, effort):
-        """Artificial Analysis value at exactly this effort, else None (other efforts would skew comparisons)."""
-        return grading.aa_value(self.bench_data.get(mid), metric, effort)
-
-    def values(self, mid, effort):
-        """(index, cost_per_task) of a cell, None where the bench has no value."""
-        return grading.cell_values(self.bench_data, mid, effort)
-
     def cell_grade(self, mid, effort):
-        """The cell's own grade (grading.cell_grade): from the bench index, else the committed models.json grade. May be None."""
-        return grading.cell_grade(self.m, mid, effort, self.values(mid, effort)[0])
+        return grading.cell_grade(self.m, mid, effort)
 
     def eligible(self, mid, effort, grade, any_effort=False):
-        return grading.eligible(self.m, mid, effort, grade, self.values(mid, effort)[0], any_effort)
+        return grading.eligible(self.m, mid, effort, grade, any_effort)
 
     def pro_ids(self, vendor):
         """CLI ids that only a paid plan offers, from models.json: the vendor's built-in orchestrator ids and every effort of a
@@ -315,7 +309,7 @@ class Router:
         CLI) is no evidence of this vendor's plan. No model names are written here."""
         ids = {o for o, info in (self.m.get("orchestrators") or {}).items() if info.get("vendor") == vendor}
         arg = self.m["vendors"][vendor]["model_arg"]
-        for mid, model in self.m["models"].items():
+        for mid, model in self.installed["models"].items():
             grades = model.get("grades") or {}
             if model["vendor"] == vendor and not model.get("fallback_only") \
                     and any(GRADES.get(g, -1) >= GRADES[PRO_GRADE] for g in grades.values()):
@@ -503,14 +497,14 @@ class Router:
         Normal: the vendor's models that are not fallback_only. standin=True (the vendor's pool is exhausted): only
         fallback_only models that run through this vendor's CLI or are made by it. Always skipped: a model whose pool is
         exhausted and one made by `bar` (the author's maker, for independence). A user effort restricts the cells to that
-        effort (and lifts the grading.efforts restriction). Cells without bench values are ordered by defaults[vendor][grade]
+        effort (and lifts the grading.efforts restriction). Cells are ordered by defaults[vendor][grade]
         (the stand-in's own vendor's ladder after it), then models.json order.
         """
         want = spec.get("user_effort")
         cands = [(mid, effort) for mid, effort, _ in self.cells(vendor, standin, bar, want) if not want or effort == want]
         owners = [vendor] + ([self.m["models"][c[0]]["vendor"] for c in cands] if standin else [])
         hint = [c for o in dict.fromkeys(owners) for c in grading.ladder(self.m, o, grade)]
-        hit = grading.pick(self.m, cands, grade, {c: self.values(*c) for c in cands}, hint, any_effort=bool(want))
+        hit = grading.pick(self.m, cands, grade, hint, any_effort=bool(want))
         return hit + (False,) if hit else None
 
     def over_cap(self, mid, effort, orch_model, orch_effort):
@@ -859,8 +853,8 @@ class Router:
         cell = self.cell_grade(mid, effort)
         if choice[0] == um and "user_override" in reason:
             grade = cell or grade  # a user pin reports the grade of the pinned pair
-        known = any(self.bench(mid, metric, effort) is not None for metric in ("index", "cost_per_task"))
-        reason.append("bench:local" if known else "bench:none")
+        if self.m is not self.installed:
+            reason.append("models:project_override")
         launch = self.make_launch(role, mid, effort, host, cap, reason)
         extra = ""
         if launch["kind"] == "session":
@@ -947,7 +941,7 @@ def main(argv=None):
             author = model_maker(amodel)  # independence is by maker: an agy-run Claude is a Claude author
             if args.author_effort and args.author_effort not in amodel["grades"]:
                 raise ConfigError("%s has no effort %s" % (args.author_model, args.author_effort))
-        router = Router(models, local, read_exhausted(exhausted_path()), read_bench(cdir))
+        router = Router(read_model_override(cdir, models), local, read_exhausted(exhausted_path()), installed=models)
         base = None
         if args.author_model and args.author_effort:
             # the author's own cell grade; a cell below every grade is reviewed at D (the lowest)
