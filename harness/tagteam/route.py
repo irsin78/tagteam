@@ -530,7 +530,7 @@ class Router:
         if self.m["roles"][role].get("read_only"):
             cmd.append("--read-only")
         launch = {"kind": "run", "command": cmd}
-        if host == "codex":  # a sandboxed Codex session needs approval to run run.py, whatever the vendor
+        if host in ("codex", "agy"):  # sandboxed Codex and interactive agy sessions need escalation / BypassSandbox: true to run run.py
             launch["escalate"] = True
         return launch
 

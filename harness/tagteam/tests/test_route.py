@@ -617,8 +617,8 @@ class RouteTest(RouteBase):
             mid, _, effort = o["compare_as"].rpartition(":")
             self.assertIn(effort, data["models"][mid]["grades"], oid)
             self.assertEqual(data["models"][mid]["vendor"], o["vendor"], oid)
-        for oid in ("gemini-pro-orchestrator-neon", "gemini-pro-orchestrator-argon"):
-            self.assertEqual(data["orchestrators"][oid]["compare_as"], "gemini-4-argon:high", oid)
+        self.assertEqual(data["orchestrators"]["gemini-pro-orchestrator-neon"]["compare_as"], "gemini-4-neon:high")
+        self.assertEqual(data["orchestrators"]["gemini-pro-orchestrator-argon"]["compare_as"], "gemini-4-argon:high")
         self.assertEqual(data["orchestrators"]["gemini-pro-orchestrator"]["compare_as"], "gemini-4-carbon:high")
         self.assertIn("gemini-4-carbon", data["models"])
         self.assertIn("gemini-4-hydrogen", data["models"])
@@ -717,27 +717,28 @@ class LaunchTest(RouteBase):
 
     def test_agy_host_runs_everything(self):
         r = self.assertPick(self.route("implement", host="agy"), "gemini-4-hydrogen", "medium", "run")
-        self.assertNotIn("escalate", r["launch"])
+        self.assertTrue(r["launch"]["escalate"])
         self.assertIn("host=agy", r["notice"])
         for role in ("design", "read", "translate"):
             launch = self.route(role, host="agy")[1]["launch"]
             self.assertEqual(launch["kind"], "run", role)
-            self.assertNotIn("escalate", launch, role)
+            self.assertTrue(launch["escalate"], role)
         self.exhausted(google={"since": PAST, "until": FUTURE, "evidence": "x", "source": "manual"},
                        **{"google-partner": {"since": PAST, "until": FUTURE, "evidence": "x", "source": "manual"}})
         r = self.route("implement", host="agy")[1]
         self.assertEqual((r["vendor"], r["launch"]["kind"]), ("openai", "run"))
 
-    def test_escalate_only_on_codex(self):
-        for host in ("claude-desktop", "claude", "agy"):
+    def test_escalate_on_codex_and_agy(self):
+        for host in ("claude-desktop", "claude"):
             for role in route.ROLES:
                 r = self.route(role, "--author-vendor", "openai", host=host)[1] if role == "review" else self.route(role, host=host)[1]
                 if r["launch"]["kind"] == "run":
                     self.assertNotIn("escalate", r["launch"], (host, role))
-        for role in route.ROLES:
-            r = self.route(role, "--author-vendor", "claude", host="codex")[1] if role == "review" else self.route(role, host="codex")[1]
-            if r["launch"]["kind"] == "run":
-                self.assertTrue(r["launch"]["escalate"], role)
+        for host in ("codex", "agy"):
+            for role in route.ROLES:
+                r = self.route(role, "--author-vendor", "claude", host=host)[1] if role == "review" else self.route(role, host=host)[1]
+                if r["launch"]["kind"] == "run":
+                    self.assertTrue(r["launch"]["escalate"], (host, role))
 
     def test_orchestrator_cap_applies_to_sessions_only(self):
         cap = ("--orchestrator-model", "claude-haiku-5-5", "--orchestrator-effort", "low")
@@ -789,7 +790,7 @@ class AgyHostTest(RouteBase):
         self.assertEqual(r["vendor"], "openai")
         self.assertIn("author_vendor_excluded:google", r["reason"])
         self.assertIn("--read-only", r["launch"]["command"])
-        self.assertNotIn("escalate", r["launch"])
+        self.assertTrue(r["launch"]["escalate"])
 
     def test_review_grade_floor_is_A_on_agy_only(self):
         for grade in ("C", "B"):
@@ -881,7 +882,7 @@ class AgyHostTest(RouteBase):
         self.assertNotIn("Ask the user", r["notice"])
         self.assertNotIn("Pass --orchestrator-model", r["notice"])
         self.assertEqual(r["launch"]["kind"], "run")
-        self.assertNotIn("escalate", r["launch"])
+        self.assertTrue(r["launch"]["escalate"])
 
     def test_the_assumption_comes_from_compare_as(self):
         self.models_edit(lambda d: d["orchestrators"][self.ORCH].update(compare_as="gemini-4-neon:medium"))
@@ -952,7 +953,7 @@ class AgyHostTest(RouteBase):
                 self.assertEqual((code, out), (2, ""))  # takes no effort, like Argon
             else:
                 self.assertEqual(code, 0)
-                self.assertIn("compared as gemini-4-argon high", out["notice"])  # compare_as is used
+                self.assertIn("compared as gemini-4-neon high", out["notice"])  # compare_as is used
                 self.assertEqual(out["ask_user"], self.go("--role", "design", "--json", "--host", "agy",
                                                          "--orchestrator-model", self.ORCH)[1]["ask_user"])
         self.models_edit(lambda d: d["orchestrators"][self.NEON].update(compare_as="gemini-4-hydrogen:xhigh"))
@@ -962,7 +963,7 @@ class AgyHostTest(RouteBase):
         self.assertIn("compared as gemini-4-argon high", r["notice"])
 
     def test_the_agy_1_5_20_orchestrator_ids_are_accepted_like_the_others(self):
-        for model, compared in ((self.ORCH, "gemini-4-argon high"), (self.CARBON_ORCH, "gemini-4-carbon high")):
+        for model, compared in ((self.ORCH, "gemini-4-argon high"), (self.NEON, "gemini-4-neon high"), (self.CARBON_ORCH, "gemini-4-carbon high")):
             with self.subTest(model):
                 code, out = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", model)
                 self.assertEqual(code, 0)

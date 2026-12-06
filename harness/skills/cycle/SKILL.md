@@ -26,13 +26,16 @@ How to open, follow up, watch and stop workers on each host: [hosts.md](hosts.md
   cross-vendor review.
 - agy: use it as the orchestrator only interactively, with the Orchestrator model. It has more than one id
   (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`): pass the id of your own conversation, and no
-  effort. In `.tagteam/agy-models.jsonl` take the most recent line with your conversation id (`cid`; the
-  `ANTIGRAVITY_CONVERSATION_ID` of your shell) whose `model` is one of the `orchestrators` ids of `models.json`; the log
-  also holds the execution model, so the last line may name that one. Without such a line, ask `agy models` or the user. If the user chose a single model such as the Argon model instead, pass that model and its effort:
-  `--orchestrator-model gemini-4-argon --orchestrator-effort <effort>`. Its commands may each ask the user for
+  effort. In `.tagteam/agy-models.jsonl` read the most recent non-executor line for your `cid` (the
+  `ANTIGRAVITY_CONVERSATION_ID` of your shell), ignoring execution models such as `gemini-flash-worker-agy`: if it matches
+  an `orchestrators` id in `models.json` (or short planner label `neon`/`argon`/`carbon` ->
+  `gemini-pro-orchestrator-neon`/`-argon`/`gemini-pro-orchestrator`), pass that built-in id with no `--orchestrator-effort`;
+  if it is a registered model with a trailing `-<effort>` suffix (e.g. `gemini-4-neon-high`), split it into
+  `--orchestrator-model gemini-4-neon --orchestrator-effort high`. Without such a line, ask `agy models` or the user. If the user chose a single model such as `gemini-4-neon` instead, pass that model and its effort:
+  `--orchestrator-model gemini-4-neon --orchestrator-effort <effort>`. Its commands may each ask the user for
   approval, so the user has to be present for the whole mission; say in one line roughly how many to expect
-  (route, `run.py` launches, tests, commits; hosts.md, agy notes 8). On Windows interactive the user recalled approval
-  prompts on the commands started with `BypassSandbox: true` (`run.py` launches and commits); whether every such call
+  (route, `run.py` launches, tests, commits; hosts.md, agy notes 8). On Windows and macOS interactive, `run.py` launches
+  and commits need `BypassSandbox: true` when the sandbox blocks `agy` or `.git`; whether every such call
   asks, how many a mission needs and the reach of "always allow" are unconfirmed. The execution side of that model may be a weaker
   model: follow hosts.md agy notes 2.
 - Record the host in status.md.

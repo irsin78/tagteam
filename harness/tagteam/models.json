@@ -260,7 +260,7 @@
   },
   "orchestrators": {
     "gemini-pro-orchestrator-neon": {
-      "vendor": "google", "label": "Orchestrator (Neon)", "compare_as": "gemini-4-argon:high",
+      "vendor": "google", "label": "Orchestrator (Neon)", "compare_as": "gemini-4-neon:high",
       "note": "agy built-in model, the one an interactive session offers (agy 1.5.12): plans, hands execution to an internal model, takes no --effort. compare_as is an assumption from the planner label in the agy TUI, not a measurement. Never a worker model: run.py rejects it."
     },
     "gemini-pro-orchestrator-argon": {

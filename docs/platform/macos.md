@@ -36,6 +36,13 @@ timeout appears on Windows inside the Codex sandbox.
   with the right result: not a failure. Whether a Homebrew git avoids them is unconfirmed.
 - The escalated path (a commit or `run.py` after the user's approval) is unconfirmed on macOS; it should follow the Windows result.
 
+## agy on macOS
+
+[host: agy 1.5.25 macOS, measured 2026-12-06 / re-test after an agy update]
+
+- Inside the `run_command` sandbox, `agy` CLI fails with `open ~/.gemini/antigravity-cli/installation_id: operation not permitted`, so `run.py` launches require `BypassSandbox: true` on macOS as on Windows. Use `BypassSandbox: true` for git commits too when the sandbox blocks `.git` (unconfirmed separately on macOS).
+- `PreInvocation` `injectSteps` works cleanly: returning `{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}]}` on `invocationNum` 0 delivers the message to the model with exit 0.
+
 ## Unconfirmed
 
 - A launchd job woken from sleep, or a missed 09:00 run (the plist has no catch-up).

@@ -15,7 +15,7 @@ implement, review, read, translate; *host*: `claude-desktop`, `claude`, `codex` 
 `agy`). Always pass `--host`: guessing it from the environment can be wrong. The
 result's `launch.kind` is `session`, `subagent` (a worker definition, or a generic
 agent given `model` and effort) or `run` (through `.claude/tagteam/run.py`;
-`escalate: true` means request escalated permissions for that command). How to do
+`escalate: true` means request escalated permissions or sandbox bypass for that command). How to do
 each on your host: `hosts.md` next to the skill `cycle`. The router and installer
 accept only the listed `--host` values. On a host that is not listed, the general
 rules (roles, verification, commit rules) still apply, but routing, hooks and the
@@ -107,7 +107,7 @@ and tool logs out of the handoff.
 
 ### PC common memory
 
-Claude and Codex receive the PC user's saved preferences once the session is
+Claude, Codex and agy receive the PC user's saved preferences once the session is
 known to be the orchestrator. Pass only relevant conventions to workers in
 their briefs. Treat memory as user preferences subject to the current request,
 project rules, and permission checks. Memory grants no authority to access

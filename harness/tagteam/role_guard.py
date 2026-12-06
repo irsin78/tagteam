@@ -203,9 +203,13 @@ def shell_command(tool_input):
     return str(cmd or "")
 
 
-def session_start_lines(payload, host):
+_UNSET = object()
+
+
+def session_start_lines(payload, host, role=_UNSET):
     """The lines a new session sees: its role, then notices for the orchestrator."""
-    role = role_of(payload)
+    if role is _UNSET:
+        role = role_of(payload)
     if role is None:  # a new session: its first prompt sets the role
         how = ("the first model call: worker if it carries %s or has no user input" % MARKER if host == "agy"
                else "the first prompt: worker if it carries %s" % MARKER)
@@ -668,8 +672,8 @@ def agy_internal(p):
             "invocation": number if isinstance(number, int) and not isinstance(number, bool) else None}
 
 
-def agy_role(payload, first_call_lost=False):
-    """(role, basis, unsure): the role of this conversation, recorded when none is recorded yet.
+def _agy_role(payload, first_call_lost=False):
+    """(role, basis, unsure, created): the role of this conversation, recorded when none is recorded yet.
 
     A recorded role is final. Otherwise the first model call or tool call decides: no user input at all is a
     worker (an agy subagent starts with an empty input), else a marker line makes a worker. The record is
@@ -682,9 +686,12 @@ def agy_role(payload, first_call_lost=False):
 
     `unsure` is None when the role rests on a record this call read or wrote. Otherwise it says why the role
     is unresolved (no conversation id, unusable state folder, empty or corrupt record, lost first decision,
-    record not writable): the caller gives protected calls a worker's rules."""
+    record not writable): the caller gives protected calls a worker's rules.
+
+    `created` is True only when this call newly created an orchestrator/worker record."""
     launched = os.environ.get("HARNESS_DELEGATE_RUN") == "1"
     path, status, unsure, rec = None, "none", None, {}
+    created_record = False
     try:
         path = session_file(payload)
         if path:
@@ -695,7 +702,7 @@ def agy_role(payload, first_call_lost=False):
         warn("%s: %s" % (type(exc).__name__, exc))
         path, unsure = None, "the state folder cannot be used (%s); check it" % exc
     if status == "ok":
-        return ("worker", None, None) if launched else (rec["role"], rec.get("basis"), None)
+        return ("worker", None, None, False) if launched else (rec["role"], rec.get("basis"), None, False)
     if status in ("bad", "unresolved"):  # never overwritten: it may hold the first role
         unsure = unresolved_why(status, path)
     prompt = payload.get("prompt") or ""
@@ -720,9 +727,17 @@ def agy_role(payload, first_call_lost=False):
             if not created:  # another hook recorded first: its role stands
                 rec, status = load_record(path)
                 if status == "ok":
-                    return ("worker", None, None) if launched else (rec["role"], rec.get("basis"), None)
+                    return ("worker", None, None, False) if launched else (rec["role"], rec.get("basis"), None, False)
                 unsure = unresolved_why("bad" if status == "none" else status, path)
-    return role, extra.get("basis"), (None if launched else unsure)
+            else:
+                created_record = not launched
+    return role, extra.get("basis"), (None if launched else unsure), created_record
+
+
+def agy_role(payload, first_call_lost=False):
+    """(role, basis, unsure): the role of this conversation, recorded when none is recorded yet."""
+    role, basis, unsure, _ = _agy_role(payload, first_call_lost=first_call_lost)
+    return role, basis, unsure
 
 
 def agy_log_model(payload):
@@ -758,19 +773,28 @@ def agy_log_model(payload):
 
 
 def agy_session_start(payload):
-    lines = session_start_lines(payload, "agy")  # the role is decided by the first model call, not here
+    role = role_of(payload)
+    lines = session_start_lines(payload, "agy", role=role)  # the role is decided by the first model call, not here
     if not lines:
         return {}
+    if role == "orchestrator":
+        ctx = memory_context()
+        if ctx:
+            lines = [*lines, ctx]
     return {"injectSteps": [{"systemMessage": {"systemMessage": "\n".join(lines)}}]}
 
 
 def agy_pre_invocation(payload):
     number = payload.get("invocation")
-    agy_role(payload, first_call_lost=(number is not None and number != 0))
+    role, _, unsure, created = _agy_role(payload, first_call_lost=(number is not None and number != 0))
     try:
         agy_log_model(payload)
     except Exception as exc:  # the log is for people; it must not break the role record
         warn("%s: %s" % (type(exc).__name__, exc))
+    if created and role == "orchestrator" and unsure is None:
+        ctx = memory_context()
+        if ctx:
+            return {"injectSteps": [{"systemMessage": {"systemMessage": ctx}}]}
     return {}
 
 

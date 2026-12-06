@@ -17,7 +17,7 @@ named here: AGENTS.md section 1.
 | `session` | `start_session` with the returned `model` and `effort`; the first prompt carries the line `HARNESS ROLE: DELEGATE`. `also` may offer a `subagent` alternative for a short mechanical task |
 | `subagent` (`host: claude`) | the `Agent` tool with `subagent_type` = `agent`; the definition fixes model and effort |
 | `subagent` (`host: codex`) | `spawn_agent` with `agent_type` = `agent`, a `task_name`, `fork_turns: "none"` and the brief as `message`. For `agent: "default"` also pass the returned `model` and `reasoning_effort` (the hook denies a spawn of any agent type other than a custom one without both); for a custom agent pass neither (the hook denies them, see Codex notes) |
-| `run` | the returned `command` with `<PROMPT_FILE>` replaced by the brief's file. `escalate: true` means: request escalated permissions for this command (Codex notes) |
+| `run` | the returned `command` with `<PROMPT_FILE>` replaced by the brief's file. `escalate: true` means: request escalated permissions (Codex notes) or `BypassSandbox: true` on agy (agy notes 8) for this command |
 
 The first line `run.py` prints is `RUN <id> started run_dir=...`; the run's logs are in that folder while it runs.
 
@@ -25,15 +25,15 @@ The first line `run.py` prints is `RUN <id> started run_dir=...`; the run's logs
 
 | Operation | Claude Code desktop | Claude Code CLI | Codex CLI | agy |
 |---|---|---|---|---|
-| Open | `start_session` | `Agent` (definition), else `run.py` | `spawn_agent` (definition, or `default` with `model` and `reasoning_effort`); another vendor through `run.py` with escalation | `run.py` only, started with the orchestrator's `run_command` (each command may ask the user to approve; agy notes 2, 8) |
+| Open | `start_session` | `Agent` (definition), else `run.py` | `spawn_agent` (definition, or `default` with `model` and `reasoning_effort`); another vendor through `run.py` with escalation | `run.py` only, started with the orchestrator's `run_command` (`BypassSandbox: true` when the sandbox blocks `run.py`; each command may ask the user to approve; agy notes 2, 8) |
 | Follow-up | `SendMessage` | resume the subagent | `followup_task` (starts a new turn of an idle worker); `send_message` only queues text and starts no turn | none: one-shot runs; relaunch with a fresh brief (routing policy) |
 | Progress | sidebar | not visible until it returns | `list_agents` (`running`, or `completed` with the last answer); `wait_agent` (10 s to 1 h) | `RUN <id> started` line and its run folder; `run.py --status <id>` |
 | Wait | the worker's report arrives as a message | the call returns | `wait_agent` before ending the turn (Codex notes 5) | the completion notice agy sends when its background command ends, or `run.py --wait <id>` (agy notes 3) |
 | Stop | stop the session | - | `interrupt_agent` | `run.py` ends the worker when the `--timeout` given at launch has passed; to stop earlier, end the `run.py` process by hand |
 | Later turns | automatic turns: try `start_session`; if refused, reuse the pool (Claude notes 1) | - | resumed turns can spawn and follow up (Codex notes 6); an interactive turn started by a finishing subagent: not observed (notes 5) | unconfirmed (agy notes 8) |
 | Parallel writers | a worktree per session when needed | same | a subagent works in the orchestrator's workspace; give it a worktree inside the workspace in the brief, or use `run.py --cwd <worktree>` with escalation (unconfirmed) | `run.py --cwd <worktree>`; the launcher copies the `tagteam` hooks into it (agy notes 4) |
-| Commit, branch, worktree | as usual | as usual | escalation request (Codex notes 9) | ordinary commands; each may ask the user to approve (agy notes 8) |
-| Read-only review | `run.py --read-only` or a session | `run.py --read-only` | `run.py --read-only` with escalation (Codex notes 4) | `run.py --read-only` |
+| Commit, branch, worktree | as usual | as usual | escalation request (Codex notes 9) | ordinary commands, or `BypassSandbox: true` when the sandbox blocks `.git`; each may ask the user to approve (agy notes 8) |
+| Read-only review | `run.py --read-only` or a session | `run.py --read-only` | `run.py --read-only` with escalation (Codex notes 4) | `run.py --read-only` (`BypassSandbox: true` when the sandbox blocks `run.py`, agy notes 8) |
 
 The *session pool* is made of the workers a follow-up can reach (row Follow-up): Claude Code desktop sessions, Claude Code
 CLI subagents that can be resumed, and Codex subagents. `run.py` runs are one-shot and never pool members.
@@ -140,10 +140,14 @@ shows the `@agy` models as `Claude Opus 5.5 (High)` for the `ACTUAL_MODEL` check
    text, not a measurement) and hands the plan to an execution model inside the same conversation. `agy models` (1.5.20)
    lists three ids, `gemini-pro-orchestrator-neon` "Orchestrator (Neon)", `gemini-pro-orchestrator` "Orchestrator
    (Carbon)" and `gemini-pro-orchestrator-argon` "Orchestrator (Argon)". In 1.5.12 the interactive `/model` list offered only Neon, and
-   a session on it runs on `neon` (`agy-models.jsonl`). Pass the id of your own conversation as `--orchestrator-model`: the most recent
-   `.tagteam/agy-models.jsonl` line with your `cid` (the `ANTIGRAVITY_CONVERSATION_ID` of your shell) whose `model` is one
-   of the `orchestrators` ids of `models.json`; the log alternates with the execution model, so the plain last line can
-   name that one. Without such a line, ask `agy models` or the user.
+   a session on it runs on `neon` (`agy-models.jsonl`). Pass the id of your own conversation as `--orchestrator-model`:
+   read the most recent non-executor line for your `cid` (the `ANTIGRAVITY_CONVERSATION_ID` of your shell) in
+   `.tagteam/agy-models.jsonl`, ignoring execution models such as `gemini-flash-worker-agy`. If it matches an
+   `orchestrators` id in `models.json` (or a short planner label `neon`/`argon`/`carbon` ->
+   `gemini-pro-orchestrator-neon`/`gemini-pro-orchestrator-argon`/`gemini-pro-orchestrator`), pass that built-in id with
+   no `--orchestrator-effort`; if it is a registered model with a trailing `-<effort>` suffix (for example
+   `gemini-4-neon-high`), split it into `--orchestrator-model gemini-4-neon --orchestrator-effort high`. Without such a
+   line, ask `agy models` or the user.
    For the harness that whole conversation is one orchestrator, so the execution side does the
    orchestrator's work: routing, `run.py` launches, comparing a report with the diff, commits. The execution side
    is `gemini-flash-worker-agy`, a Flash-class model, and it alternates with `neon` every turn; whether a long or complex
@@ -157,10 +161,12 @@ shows the `@agy` models as `Claude Opus 5.5 (High)` for the `ACTUAL_MODEL` check
      every review on `--host agy` to at least grade A.
    - The role hook appends `{ts, cid, model}` to `<state folder>/agy-models.jsonl` whenever a conversation's model
      changes, so the user and the next orchestrator can see which model did what.
-   - If this is not enough, the user can pick one model (for example the Argon model) instead of the Orchestrator
+   - If this is not enough, the user can pick one model (for example `gemini-4-neon`) instead of the Orchestrator
      model; it is an alternative, not the default, and has its own weekly limit. The orchestrator then passes the real
-     model and effort to the router (`--orchestrator-model gemini-4-argon --orchestrator-effort <effort>`) instead of
-     the Orchestrator id.
+     model and effort to the router (`--orchestrator-model gemini-4-neon --orchestrator-effort <effort>`) instead of
+     the Orchestrator id. `agy_review_floor_A` and the "no direct fixes by the execution side" rule remain active across
+     all `--host agy` sessions because even a single-model selection such as `gemini-4-neon-high` can hand execution to
+     a separate model under agy's plan/execute flow.
 3. `run_command` hands a command to the background after about ten seconds, and `WaitMsBeforeAsync` does not lengthen
    that. When the command ends, agy delivers its output as a completion notice. For a `run.py` worker that takes
    longer, wait for the notice, or call `run.py --wait <id>` (it returns within nine seconds; exit 9 means the run is
@@ -217,6 +223,10 @@ shows the `@agy` models as `Claude Opus 5.5 (High)` for the `ACTUAL_MODEL` check
    - the opening screen of the interactive `/hooks` view lists a count per event type, not hook names, and SessionStart
      is not listed as a type although it runs; the detail screens were not looked at.
    [host: agy 1.5.12 Windows interactive, one session, measured 2026-11-19 / re-test after an agy update]
+   On macOS interactive, inside the `run_command` sandbox `agy` CLI fails with
+   `open ~/.gemini/antigravity-cli/installation_id: operation not permitted`, so `run.py` launches require
+   `BypassSandbox: true` on macOS too (matching Windows).
+   [host: agy 1.5.25 macOS, measured 2026-12-06 / re-test after an agy update]
    Unconfirmed; record what happens in status.md the first time it matters:
    - whether "always allow" also covers the same command with other arguments;
    - whether an interactive agy in an untrusted folder loads `.agents/hooks.json` (headless runs do) and whether it asks

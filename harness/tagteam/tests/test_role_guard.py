@@ -1784,6 +1784,93 @@ class AgyGuardTest(GuardCase):
         self.assertEqual(self.run_guard("SessionStart", {"session_id": "r1"}).stdout.strip(),
                          "TAGTEAM: role=orchestrator host=claude")
 
+    def write_memory(self, content):
+        os.makedirs(self.home, exist_ok=True)
+        with open(os.path.join(self.home, "memory.md"), "wb") as f:
+            f.write(content)
+
+    def test_common_memory_pre_invocation_and_session_start(self):
+        preferences = "Prefer metric units.\nKeep diffs small."
+        self.write_memory(preferences.encode("utf-8"))
+
+        # (d) SessionStart with role=pending does NOT inject memory
+        pending_out = self.out(self.agy("session_start", cid="orch1"))
+        pending_msg = pending_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("TAGTEAM: role=pending host=agy", pending_msg)
+        self.assertNotIn("TAGTEAM PC common memory", pending_msg)
+
+        # (a) First orchestrator PreInvocation injects memory_context() via injectSteps
+        first_out = self.out(self.agy("pre_invocation", cid="orch1", invocationNum=0, lastUserInput="build feature"))
+        self.assertEqual(set(first_out), {"injectSteps"})
+        msg = first_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("TAGTEAM PC common memory", msg)
+        self.assertEqual(json.loads(msg.splitlines()[-1]), preferences)
+        self.assertEqual(self.record("orch1")["role"], "orchestrator")
+
+        # (b) Second orchestrator PreInvocation returns {} (no duplicate injection)
+        second_out = self.out(self.agy("pre_invocation", cid="orch1", invocationNum=1, lastUserInput="continue"))
+        self.assertEqual(second_out, {})
+
+        # (d) Resumed SessionStart with recorded orchestrator DOES inject memory
+        resumed_out = self.out(self.agy("session_start", cid="orch1"))
+        resumed_msg = resumed_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("TAGTEAM: role=orchestrator host=agy", resumed_msg)
+        self.assertIn("TAGTEAM PC common memory", resumed_msg)
+        self.assertEqual(json.loads(resumed_msg.splitlines()[-1]), preferences)
+
+    def test_common_memory_not_injected_for_workers_or_unresolved(self):
+        self.write_memory(b"Only orchestrator should see this.")
+
+        # (c) Worker via HARNESS_DELEGATE_RUN=1, marker, or empty input returns {} without memory
+        for cid, env, prompt in (
+                ("w-env", self.WORKER, "ordinary prompt"),
+                ("w-marker", None, "HARNESS ROLE: DELEGATE\ndo task"),
+                ("w-empty", None, "")):
+            with self.subTest(cid=cid):
+                out = self.out(self.agy("pre_invocation", cid=cid, env=env, invocationNum=0, lastUserInput=prompt))
+                self.assertEqual(out, {})
+                self.assertEqual(self.record(cid)["role"], "worker")
+                ss_out = self.out(self.agy("session_start", cid=cid, env=env))
+                ss_msg = ss_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("TAGTEAM: role=worker host=agy", ss_msg)
+                self.assertNotIn("TAGTEAM PC common memory", ss_msg)
+
+        # Unresolved session (lost first decision) does not inject memory on PreInvocation or SessionStart
+        unres_out = self.out(self.agy("pre_invocation", cid="u1", invocationNum=2, lastUserInput="ordinary"))
+        self.assertEqual(unres_out, {})
+        self.assertEqual(self.record("u1")["role"], "unresolved")
+        ss_unres = self.out(self.agy("session_start", cid="u1"))
+        ss_unres_msg = ss_unres["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("TAGTEAM: role=unresolved host=agy", ss_unres_msg)
+        self.assertNotIn("TAGTEAM PC common memory", ss_unres_msg)
+
+    def test_common_memory_missing_corrupt_oversize_does_not_break_role_recording(self):
+        for cid, content in (("m-missing", None), ("m-invalid", b"\xff"), ("m-oversize", b"x" * 2049)):
+            with self.subTest(cid=cid):
+                if content is not None:
+                    self.write_memory(content)
+                out = self.out(self.agy("pre_invocation", cid=cid, invocationNum=0, lastUserInput="hello"))
+                self.assertEqual(out, {})
+                self.assertEqual(self.record(cid)["role"], "orchestrator")
+                ss_out = self.out(self.agy("session_start", cid=cid))
+                ss_msg = ss_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+                self.assertIn("TAGTEAM: role=orchestrator host=agy", ss_msg)
+                self.assertNotIn("TAGTEAM PC common memory", ss_msg)
+
+    def test_agy_session_start_snapshots_role_once(self):
+        self.write_memory(b"Prefer metric units.")
+        p = role_guard.agy_internal(self.payload("session_start", cid="race1"))
+        with mock.patch.dict(os.environ, {"TAGTEAM_HOME": self.home}), \
+                mock.patch.object(role_guard, "role_of", side_effect=[None, "orchestrator"]) as mocked_role_of, \
+                mock.patch.object(role_guard, "update_notice", return_value=None), \
+                mock.patch.object(role_guard, "task_notice", return_value=[]), \
+                mock.patch.object(role_guard, "pin_notice", return_value=[]):
+            out = role_guard.agy_session_start(p)
+        mocked_role_of.assert_called_once_with(p)
+        msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("TAGTEAM: role=pending host=agy", msg)
+        self.assertNotIn("TAGTEAM PC common memory", msg)
+
 
 class UpdateNoticeTest(unittest.TestCase):
     """update_notice: a project folder with the installer's two records and a real git checkout to compare with."""

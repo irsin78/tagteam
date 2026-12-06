@@ -373,11 +373,14 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
    (agy 1.5.20 lists `gemini-pro-orchestrator-neon` "Orchestrator (Neon)", `gemini-pro-orchestrator` "Orchestrator
    (Carbon)" and `gemini-pro-orchestrator-argon` "Orchestrator (Argon)"; in 1.5.12 the interactive model list offered one entry). The orchestrator passes `--host agy
    --orchestrator-model <the id of its own conversation>` to the router, for example `gemini-pro-orchestrator-neon`.
-   It takes it from `<state folder>/agy-models.jsonl`: the most recent line with its conversation id (`cid`, the
-   `ANTIGRAVITY_CONVERSATION_ID` of its shell) whose `model` is one of the `orchestrators` ids of `models.json`. The log also
-   records the execution model (`gemini-flash-worker-agy` alternates with `neon`), so the last line may name that one;
-   `agy models` lists both Orchestrator ids but not which one is selected. It passes no `--orchestrator-effort` (the model has none; giving one is a usage error,
-   exit 2). The router compares either id as `gemini-4-argon` at `high`, an assumption, and says so in the notice. Your
+   It takes it from `<state folder>/agy-models.jsonl`: the most recent non-executor line with its conversation id (`cid`,
+   the `ANTIGRAVITY_CONVERSATION_ID` of its shell), ignoring execution models such as `gemini-flash-worker-agy`. If it
+   matches an `orchestrators` id in `models.json` (or short planner label `neon`/`argon`/`carbon` ->
+   `gemini-pro-orchestrator-neon`/`-argon`/`gemini-pro-orchestrator`), it passes that built-in id with no
+   `--orchestrator-effort` (giving one is a usage error, exit 2); if it is a registered model with a trailing `-<effort>`
+   suffix (e.g. `gemini-4-neon-high`), it splits it into `--orchestrator-model gemini-4-neon --orchestrator-effort high`.
+   `agy models` lists the Orchestrator ids but not which one is selected. The router compares Neon as `gemini-4-neon:high`,
+   Argon as `gemini-4-argon:high`, and Carbon as `gemini-4-carbon:high`, an assumption, and says so in the notice. Your
    account must list the model (`agy models`); some accounts do not.
 3. Every worker is a `run.py` run (the router returns `run` for every role on agy), started by the orchestrator's shell
    command. Which worker vendor does what is the router's decision as on any host. Reviews are at least grade A.
@@ -387,7 +390,9 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
    agy update]. On Windows interactive agy runs commands in a sandbox that cannot write the work folder or `.git`, so
    `run.py` launches and commits go out with `BypassSandbox: true`; the user recalled approval prompts on those
    commands, whether every such call asks is unconfirmed [host: agy 1.5.12 Windows interactive, one session, measured
-   2026-11-19 / re-test after an agy update]. **Stay present for
+   2026-11-19 / re-test after an agy update]. On macOS `run_command` inside the sandbox fails when running `agy` CLI
+   (`open ~/.gemini/antigravity-cli/installation_id: operation not permitted`), so `run.py` launches also require
+   `BypassSandbox: true` on macOS [host: agy 1.5.25 macOS, measured 2026-12-06 / re-test after an agy update]. **Stay present for
    the whole mission**; on Linux a subagent's command that waits for your approval for 60 seconds fails. Whether "always
    allow" also covers the same command with other arguments, and how many approvals a mission needs, is
    unconfirmed; on Windows an allow rule has to match the
@@ -397,8 +402,8 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
    harness mitigates it with a rule (the execution side edits only mission records and launches every implementation unit
    through `run.py`), a review that repeats the comparison of the worker's report with `git diff`, the review grade floor A,
    and `<state folder>/agy-models.jsonl`, which shows the model of each conversation. If you need more, pick a single model
-   such as the Argon model instead of the Orchestrator model (an alternative, not the default; it has its own weekly limit).
-   The orchestrator then gives the router that real model and effort (`--orchestrator-model gemini-4-argon
+   such as `gemini-4-neon` instead of the Orchestrator model (an alternative, not the default; it has its own weekly limit).
+   The orchestrator then gives the router that real model and effort (`--orchestrator-model gemini-4-neon
    --orchestrator-effort <effort>`) instead of the Orchestrator id.
 6. The orchestrator and its google workers draw on the same agy account limits. A google worker that uses the limit up also
    stops the orchestrator; `exhausted.json` only sends later workers to another vendor.
@@ -425,7 +430,9 @@ summary. Conversation transcripts and tool logs stay where the host keeps them.
 Save short personal working conventions once and reuse them across projects
 on the same PC. It uses `~/.tagteam/memory.md` or `$TAGTEAM_HOME/memory.md`
 when configured. Claude and Codex load it on the first prompt of an orchestrator
-session and on resume when the role is already known. The hook reads it locally
+session and on resume when the role is already known; agy injects it on the first
+orchestrator model call via `PreInvocation` and on resumed `SessionStart` when the
+role is `orchestrator`. The hook reads it locally
 and passes it into the orchestrator's model context. Delegates and subagents
 receive task-specific guidance in their briefs. The role guard blocks direct
 worker edits to the memory file through its recognized editing tools. If the
@@ -499,8 +506,8 @@ pinned model the pinned cell's own grade), `cell_grade` (the chosen cell's own g
 `ask_reason`, `reason` and `notice`; a successful result (`status` ok) for `design`, `implement` and `read` also has `off_host_vendor` (true when the model is not of the host vendor, the
 first vendor of `hosts.<host>`) and, when true, `off_host_cause`. `launch.kind` is `session` (Claude Code desktop: `start_session` with that model and effort), `subagent` (a worker
 definition that fixes model and effort, or on Codex the `default` agent with `model` and `reasoning_effort`) or `run`
-(execute `launch.command`, a `run.py` call with `<PROMPT_FILE>` to fill in, run by the Python that runs the router; on Codex
-`escalate: true` means request escalated permissions). A `subagent` is offered only when the definition's model and effort
+(execute `launch.command`, a `run.py` call with `<PROMPT_FILE>` to fill in, run by the Python that runs the router; on Codex and agy
+`escalate: true` means request escalated permissions / `BypassSandbox: true`). A `subagent` is offered only when the definition's model and effort
 equal the chosen ones. When the notice ends "Not the host vendor (<vendor>): <cause>." the orchestrator tells you that cause
 before it opens the worker. How to open each kind: [hosts.md](../harness/skills/cycle/hosts.md).
 
@@ -522,7 +529,7 @@ author's grade is lower (`agy_review_floor_A` in `reason`, and the notice says "
 execution half of agy's Orchestrator model may be a weaker model; a pinned reviewer or task preference below A is replaced
 (`override_below_floor`). `--orchestrator-model gemini-pro-orchestrator-neon` (or another built-in id: `-argon`, `gemini-pro-orchestrator`) names a model of the
 `orchestrators` block of `models.json`: the router compares it as that entry's `compare_as` model and effort, appends `Orchestrator compared as
-gemini-4-argon high (assumed, not measured).` (for Neon) to the notice, and takes no `--orchestrator-effort` (exit 2). `run.py` refuses
+gemini-4-neon high (assumed, not measured).` (for Neon) to the notice, and takes no `--orchestrator-effort` (exit 2). `run.py` refuses
 that id (`not registered`): it can orchestrate, not be launched. On Claude hosts a missing `--orchestrator-effort` falls back
 to `CLAUDE_EFFORT` for the native session cap; on other hosts it does not, since an agy started from Claude inherits that variable.
 
