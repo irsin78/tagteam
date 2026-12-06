@@ -753,6 +753,134 @@ class GitCheckTests(GitRepoBase):
         self.assertIn("content of fake_written.txt", out)
         self.assertEqual(self.go("openai", cwd=self.repo, extra=["--read-only"])[0], 0)  # unchanged dirty file passes
 
+    def add_submodule(self, parent, name):
+        origin = os.path.join(self.tmp.name, name + "-origin")
+        os.makedirs(origin)
+        self.git("init", "-q", cwd=origin)
+        with open(os.path.join(origin, "tracked.txt"), "w", encoding="utf-8") as fh:
+            fh.write("clean")
+        self.git("add", "tracked.txt", cwd=origin)
+        self.commit("submodule base", cwd=origin)
+        self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, name, cwd=parent)
+        self.commit("add " + name, cwd=parent)
+        return os.path.join(parent, name)
+
+    def test_dirty_submodule_and_grandchild_content_changes_are_detected(self):
+        child = self.add_submodule(self.repo, "child")
+        self.add_submodule(child, "grandchild")
+        self.git("config", "submodule.child.ignore", "all")
+        files = ("child/tracked.txt", "child/grandchild/tracked.txt")
+        for name in files:
+            self.write(name, "dirty before")
+        code, out, _ = self.go("claude", cwd=self.repo, extra=["--read-only"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.last_result()["git_check"], "ok")
+        for name in files:
+            with self.subTest(name=name):
+                os.environ["FAKE_WRITE"] = json.dumps({name: "dirty after"})
+                code, out, _ = self.go("claude", cwd=self.repo, extra=["--read-only"])
+                self.assertEqual(code, 8, out)
+                self.assertIn("content of " + name, out)
+
+    def test_submodule_head_and_symbolic_ref_changes_are_detected(self):
+        child = self.add_submodule(self.repo, "child")
+        self.git("config", "submodule.child.ignore", "all")
+        real = run.execute
+        for change in (lambda: self.git("checkout", "-qb", "new-ref", cwd=child),
+                       lambda: self.commit("new head", cwd=child)):
+            def execute(*args, **kwargs):
+                change()
+                return real(*args, **kwargs)
+            with mock.patch.object(run, "execute", side_effect=execute):
+                code, out, _ = self.go("claude", cwd=self.repo)
+            self.assertEqual(code, 7, out)
+            self.assertIn("git HEAD moved during the run in child", out)
+
+    def test_submodule_staged_content_changes_with_unchanged_working_file(self):
+        child = self.add_submodule(self.repo, "child")
+        self.write("child/tracked.txt", "first staged version")
+        self.git("add", "tracked.txt", cwd=child)
+        self.write("child/tracked.txt", "working file")
+        real = run.execute
+
+        def execute(*args, **kwargs):
+            self.write("child/tracked.txt", "second staged version")
+            self.git("add", "tracked.txt", cwd=child)
+            self.write("child/tracked.txt", "working file")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(run, "execute", side_effect=execute):
+            code, out, _ = self.go("claude", cwd=self.repo, extra=["--read-only"])
+        self.assertEqual(code, 8, out)
+        self.assertIn("index of child/tracked.txt", out)
+
+    def test_uninitialized_gitlink_is_a_complete_snapshot(self):
+        self.add_submodule(self.repo, "child")
+        self.git("submodule", "deinit", "-f", "child")
+        code, out, _ = self.go("claude", cwd=self.repo, extra=["--read-only"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.last_result()["git_check"], "ok")
+
+    def test_unreadable_submodule_marker_makes_the_check_partial(self):
+        self.add_submodule(self.repo, "child")
+        self.write("child/.git", "gitdir: no-such-folder\n")
+        self.git("config", "submodule.child.ignore", "all")
+        code, out, _ = self.go("claude", cwd=self.repo)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.last_result()["git_check"], "partial")
+        self.assertIn("child: submodule work tree could not be verified", out)
+
+    def test_submodule_depth_and_shared_hash_limits_are_partial(self):
+        child = self.add_submodule(self.repo, "child")
+        self.add_submodule(child, "grandchild")
+        self.write("local.txt", "root")
+        self.write("child/tracked.txt", "dirty")
+        for setting, value in (("GIT_MAX_DEPTH", 1), ("GIT_MAX_SUBMODULES", 1), ("HASH_MAX_PATHS", 1),
+                               ("HASH_MAX_BYTES", 5)):
+            with self.subTest(setting=setting), mock.patch.object(run, setting, value, create=True):
+                code, out, _ = self.go("claude", cwd=self.repo)
+                self.assertEqual(code, 0, out)
+                self.assertEqual(self.last_result()["git_check"], "partial")
+
+    def test_unreadable_dirty_submodule_file_makes_the_check_partial(self):
+        self.add_submodule(self.repo, "child")
+        self.write("child/tracked.txt", "dirty")
+        real = open
+
+        def open_checked(path, *args, **kwargs):
+            if os.fspath(path).endswith(os.path.join("child", "tracked.txt")):
+                raise PermissionError("simulated unreadable file")
+            return real(path, *args, **kwargs)
+
+        with mock.patch("builtins.open", side_effect=open_checked):
+            code, out, _ = self.go("claude", cwd=self.repo, extra=["--read-only"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.last_result()["git_check"], "partial")
+        self.assertIn("child/tracked.txt could not be read", out)
+
+    @unittest.skipIf(os.name == "nt", "symlinks may require extra permissions on Windows")
+    def test_submodule_link_is_not_followed(self):
+        child = self.add_submodule(self.repo, "child")
+        self.git("submodule", "deinit", "-f", "child")
+        os.rmdir(child)
+        os.symlink(self.repo, child)
+        code, out, _ = self.go("claude", cwd=self.repo, extra=["--read-only"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.last_result()["git_check"], "partial")
+        self.assertIn("child: submodule path is a link", out)
+
+    def test_submodule_index_output_limit_is_partial(self):
+        child = self.add_submodule(self.repo, "child")
+        for num in range(10):
+            self.write("child/extra%d.txt" % num, "extra")
+        self.git("add", ".", cwd=child)
+        self.commit("populate index", cwd=child)
+        with mock.patch.object(run, "GIT_MAX_OUTPUT", 300, create=True):
+            code, out, _ = self.go("claude", cwd=self.repo, extra=["--read-only"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.last_result()["git_check"], "partial")
+        self.assertIn("child: Git output exceeded its byte limit", out)
+
     def test_write_without_read_only_is_allowed(self):
         code, out, _ = self.go("google", "write_file", cwd=self.repo)
         self.assertEqual(code, 0, out)
@@ -1591,21 +1719,35 @@ class CodexHookTests(GitRepoBase):
     """A Codex worker whose hooks did not run left no role record: hooks_not_run."""
     UNTRUSTED = "warning: Untrusted project-local configuration is disabled. Trust this project to load its hooks.\n"
 
+    SID = "01a24b97-eb2e-7933-aa12-e38b254be208"
+    OTHER = "01a24b97-eb2e-7933-aa12-e38b254be209"
+
     def codex(self, session="none", mode="ok", cwd=None, extra=(), stderr=""):
         os.environ["FAKE_SESSION"] = session
         os.environ["FAKE_STDERR"] = stderr
         return self.go("openai", mode, cwd=cwd or self.repo, extra=extra)
 
-    def during(self, host, ts=None, body=None):
-        """Another process writes a record while the run is going (before the CLI starts, after the baseline)."""
+    def during(self, host, ts=None, body=None, *, name=None, role="worker", header=None):
+        """Inject a synthetic header and record through the existing launcher entry point."""
         real = run.execute
 
-        def execute(*args, **kwargs):
+        def execute(argv, cwd, env, stdin_bytes, run_dir, timeout):
             folder = os.path.join(self.state, "sessions")
             os.makedirs(folder, exist_ok=True)
-            with open(os.path.join(folder, "other.json"), "w", encoding="utf-8") as fh:
-                fh.write(body if body is not None else json.dumps({"role": "worker", "host": host, "ts": ts or int(time.time())}))
-            return real(*args, **kwargs)
+            if name:
+                with open(os.path.join(folder, name + ".json"), "w", encoding="utf-8") as fh:
+                    rec = {"role": role, "host": host, "ts": int(time.time()) if ts is None else ts}
+                    fh.write(body if body is not None else json.dumps(rec))
+            actual = real(argv, cwd, env, stdin_bytes, run_dir, timeout)
+            errpath = os.path.join(run_dir, "stderr.txt")
+            with open(errpath, "r+", encoding="utf-8") as fh:
+                current = fh.read()
+                # Remove the fake's own header tail if present. Works with the baseline fake CLI too.
+                model = next((line for line in current.splitlines() if line.startswith("model:")), "")
+                fh.seek(0)
+                fh.write(model + "\n" + (header if header is not None else "session id: " + self.SID + "\nuser\n"))
+                fh.truncate()
+            return actual
         return mock.patch.object(run, "execute", side_effect=execute)
 
     def test_a_record_of_the_run_passes(self):
@@ -1623,26 +1765,43 @@ class CodexHookTests(GitRepoBase):
             self.assertIn("ERROR: no tagteam role record appeared for this Codex run: the project's hooks did not run "
                           "(or could not write the record). Codex skips project hooks until the project is trusted: "
                           "run codex once in %s, trust the project, then trust the hooks with /hooks; "
-                          "`install.py %s --check --host codex --live` confirms it. The worker ran without the role "
-                          "guard; review its changes." % (top, top), out)
+                          "`install.py %s --check --host codex --live` confirms it. Review the worker's changes." % (top, top), out)
             self.assertNotIn("CODEX:", out)
             self.assertEqual(last_result(self)["run_exit"], 11)
 
-    def test_records_that_are_not_this_runs(self):
+    def test_preexisting_matching_record_does_not_count(self):
         folder = os.path.join(self.state, "sessions")
         os.makedirs(folder)
-        with open(os.path.join(folder, "old.json"), "w", encoding="utf-8") as fh:  # there before the run
+        with open(os.path.join(folder, self.SID + ".json"), "w", encoding="utf-8") as fh:
             json.dump({"role": "worker", "host": "codex", "ts": int(time.time())}, fh)
-        self.assertEqual(self.codex()[0], 11)
-        with self.during("claude"):  # another host
-            self.assertEqual(self.codex()[0], 11)
-        with self.during("codex", ts=1):  # made before the run started
-            self.assertEqual(self.codex()[0], 11)
-
-    def test_a_record_made_by_another_process_counts(self):  # a false negative that is accepted (design 4.2)
-        with self.during("codex"):
+        with self.during("codex", name=self.SID):
             code, out, _ = self.codex()
-        self.assertEqual(code, 0, out)
+        self.assertEqual(code, 11, out)
+        self.assertIn("already existed", out)
+
+    def test_a_record_made_by_another_session_does_not_count(self):
+        with self.during("codex", name=self.OTHER):
+            code, out, _ = self.codex()
+        self.assertEqual(code, 11, out)
+
+    def test_matching_record_must_identify_a_codex_worker_during_the_run(self):
+        for host, role, ts in (("claude", "worker", None), ("codex", "orchestrator", None),
+                               ("codex", "worker", 1), ("codex", "worker", time.time() + 3600),
+                               ("codex", "worker", float("inf")), ("codex", "worker", float("nan"))):
+            with self.subTest(host=host, role=role, ts=ts):
+                with self.during(host, ts, name=self.SID, role=role):
+                    code, out, _ = self.codex()
+                self.assertEqual(code, 11, out)
+                os.remove(os.path.join(self.state, "sessions", self.SID + ".json"))
+
+    def test_missing_invalid_duplicate_and_prompt_session_fields_do_not_count(self):
+        good = "session id: " + self.SID + "\n"
+        for header in ("user\n", good, "session id: missing\nuser\n", good + good + "user\n", "user\n" + good):
+            with self.subTest(header=header), self.during("codex", name=self.SID, header=header):
+                code, out, _ = self.codex()
+                self.assertEqual(code, 11, out)
+                self.assertIn("session ID is missing, invalid or ambiguous", out)
+                os.remove(os.path.join(self.state, "sessions", self.SID + ".json"))
 
     def test_only_a_clean_exit_is_judged(self):
         code, out, _ = self.codex(mode="crash")
@@ -1653,18 +1812,19 @@ class CodexHookTests(GitRepoBase):
         code, out, _ = self.codex(mode="wrong_model")  # judged, and 11 outranks model_mismatch (4)
         self.assertEqual(code, 11, out)
 
-    def test_a_folder_or_a_record_that_cannot_be_read_only_warns(self):
+    def test_an_unreadable_session_baseline_fails_the_run(self):
         os.makedirs(self.state)
-        with open(os.path.join(self.state, "sessions"), "w", encoding="utf-8") as fh:  # a file where the folder belongs
+        with open(os.path.join(self.state, "sessions"), "w", encoding="utf-8") as fh:
             fh.write("x")
         code, out, _ = self.codex()
-        self.assertEqual(code, 0, out)
-        self.assertIn("WARNING: hook check unavailable", out)
-        os.remove(os.path.join(self.state, "sessions"))
-        with self.during("codex", body="{broken"):
+        self.assertEqual(code, 11, out)
+        self.assertIn("session baseline could not be read", out)
+
+    def test_a_corrupt_matching_role_record_fails_the_run(self):
+        with self.during("codex", name=self.SID, body="{broken"):
             code, out, _ = self.codex()
-        self.assertEqual(code, 0, out)
-        self.assertIn("WARNING: hook check unavailable", out)
+        self.assertEqual(code, 11, out)
+        self.assertIn("role record is invalid", out)
 
     def test_the_trust_warning_of_codex_is_carried_over_when_the_check_fails(self):
         code, out, _ = self.codex(stderr=self.UNTRUSTED)

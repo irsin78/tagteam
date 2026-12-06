@@ -79,6 +79,8 @@ CLI subagents that can be resumed, and Codex subagents. `run.py` runs are one-sh
    earlier turn by its `task_name`, but `list_agents` does not show earlier subagents. Record each `task_name` in
    status.md. [host: codex-cli 0.170.0 exec resume, measured 2026-11-19 / re-test after a Codex
    update]
+
+   The role guard reserves `followup_task` for the orchestrator. Workers can still report with `send_message`.
 7. Subagents get no SessionStart or UserPromptSubmit hook, and the task text of `spawn_agent` reaches hooks
    encrypted; the hook knows a subagent by its `agent_id`, so a subagent is always a worker. [host: codex-cli
    0.170.0 (the UserPromptSubmit part: 0.169.0), measured 2026-11-19 (2026-11-17) / re-test after a Codex update]
@@ -106,6 +108,10 @@ CLI subagents that can be resumed, and Codex subagents. `run.py` runs are one-sh
     reports this as `hooks_not_run` (exit 11; in a linked worktree too, note 12) and `install.py --check --host codex` warns when the project is not in
     `config.toml`'s trusted projects. [host: codex-cli 0.170.0 Windows, measured 2026-11-18 / re-test after a Codex
     update]
+
+    `--check --host codex` can run the installed managed commands with synthetic events. `--live` also checks
+    whether Codex recorded the session's worker role after a no-tool prompt. Live `PreToolUse` protection is
+    reported as unverified by that check.
 11. On macOS, `/usr/bin/git` inside the Seatbelt sandbox prints `xcrun: couldn't create cache file ...` on stderr but
     exits 0 and its result is right: do not read it as a failure. Whether a Homebrew git avoids it is unconfirmed. [host:
     codex-cli 0.170.0 macOS `codex exec`, measured 2026-11-19 / re-test after a Codex update]

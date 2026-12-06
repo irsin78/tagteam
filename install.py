@@ -222,6 +222,18 @@ def guard_path_problem(target):
     return None
 
 
+def codex_guard_path_problem(target):
+    """Reject paths the localized command cannot represent literally on this platform."""
+    path = str((target / GUARD_REL).resolve())
+    # localize_hooks normalizes Windows separators but cannot preserve a POSIX backslash.
+    special = '$`"%!' if is_windows() else '$`"\\'
+    bad = sorted({c for c in path if c in special or ord(c) < 32 or 127 <= ord(c) <= 159})
+    if bad:
+        return (f"the guard path {path!r} contains {' '.join(repr(c) for c in bad)}, "
+                "which cannot be used literally in a Codex hook command")
+    return None
+
+
 def file_link_problem(target, rel):
     """Why target/rel must not be replaced (it, or a folder above it, is a link, a junction or resolves elsewhere; or it has
     several hard links: a swap would turn it into a plain file or cut the link), or None. A missing file is judged by the
@@ -492,6 +504,9 @@ def backup_path(path):
 
 def repair_hooks(target, source, apply):
     """Bring the tagteam entries of .codex/hooks.json back to the template. Preview unless apply."""
+    if problem := codex_guard_path_problem(target):
+        print(f"error: {problem}; nothing was written", file=sys.stderr)
+        return 1
     expected = expected_codex_hooks(source, target)
     if expected is None:
         print(f"error: {source}/harness/codex/hooks.json not found; nothing to repair against", file=sys.stderr)
@@ -1219,6 +1234,10 @@ def install_codex_hooks(rep, hooks, target):
     not written back, because that would show up as a change to a tracked file."""
     if not hooks.is_file():
         return
+    if problem := codex_guard_path_problem(target):
+        print(f"warning: Codex hooks not installed: {problem}; {HOOKS_REL.as_posix()} was left untouched",
+              file=sys.stderr)
+        return
     existed = (target / HOOKS_REL).exists()
     state = git_tracking(target, HOOKS_REL.as_posix())
     why = {"tracked": CODEX_TRACKED, "unknown": CODEX_UNKNOWN}.get(state)  # None: a write is allowed
@@ -1694,9 +1713,12 @@ def static_checks(target, source, host):
     if host == "codex":
         if not any((target / ".codex/agents").glob("*.toml")):
             errors.append(".codex/agents has no agent definition; run install.py --update")
-        expected = expected_codex_hooks(source, target)
+        path_problem = codex_guard_path_problem(target)
+        expected = None if path_problem else expected_codex_hooks(source, target)
         current, err = load_codex_hooks(target)
-        if err:
+        if path_problem:
+            errors.append(path_problem)
+        elif err:
             errors.append(err)
         elif current is None:
             errors.append(f"{HOOKS_REL.as_posix()} is missing; run install.py {target} (Codex then has no role hooks)")
@@ -2104,6 +2126,133 @@ def handler_codex(target, source):
     return fails, None
 
 
+CODEX_COMMAND_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse", "SubagentStart")
+CODEX_COMMAND_BUDGET = 20  # seconds across the synthetic events
+
+
+def codex_hook_shell():
+    """Reproduce Codex's ordinary non-login shell for known POSIX account shells."""
+    if is_windows():
+        return None  # PowerShell and cmd selection has not been verified on Windows.
+    import pwd
+
+    try:
+        shell = Path(pwd.getpwuid(os.getuid()).pw_shell)
+    except (KeyError, OSError):
+        return None
+    # Codex 0.174 selects the account shell when it recognizes the type and the file exists.
+    # Leave custom and fallback profiles unverified.
+    if shell.name not in ("sh", "bash", "zsh") or not shell.is_absolute() or not shell.is_file() or not os.access(shell, os.X_OK):
+        return None
+    return [str(shell), "-c"]
+
+
+def codex_runnable_hooks(target, source):
+    """Read the exact installed definitions that match the template, or explain the missing evidence."""
+    if problem := codex_guard_path_problem(target):
+        return None, problem
+    expected = expected_codex_hooks(source, target)
+    if expected is None or not all(expected["hooks"].get(event) for event in CODEX_COMMAND_EVENTS):
+        return None, "template does not define all four command hook events"
+    current, err = load_codex_hooks(target)
+    err = err or hook_shape_error(current, expected)
+    if current is None or err:
+        return None, err or f"{HOOKS_REL.as_posix()} is missing"
+    installed = current.get("hooks") or {}
+    field = "commandWindows" if is_windows() else "command"
+    commands = {}
+    for event in CODEX_COMMAND_EVENTS:
+        want = tagteam_slots(expected["hooks"][event])
+        have = tagteam_slots(installed.get(event))
+        pairs, _ = pair_hooks(want, have)
+        if not want or any(not exact for _, exact in pairs.values()):
+            return None, f"{event} has no complete match for the template definitions"
+        commands[event] = []
+        for index, _ in pairs.values():
+            _, _, group, hook = have[index]
+            command, timeout = hook.get(field), hook.get("timeout")
+            if hook.get("type") != "command" or not isinstance(command, str) or not command.strip():
+                return None, f"{event} has no usable {field} command"
+            if type(timeout) not in (int, float) or not timeout > 0:
+                return None, f"{event} has no usable timeout"
+            commands[event].append((group.get("matcher"), timeout, command))
+    return commands, None
+
+
+def codex_command_denied(out, err):
+    try:
+        decision = json.loads(out)["hookSpecificOutput"]
+        reason = decision["permissionDecisionReason"]
+        return (decision["hookEventName"] == "PreToolUse" and decision["permissionDecision"] == "deny"
+                and isinstance(reason, str) and reason.startswith("tagteam: workers may not")
+                and err == reason)
+    except (ValueError, KeyError, TypeError):
+        return False
+
+
+def hook_command_codex(target, commands):
+    """Exercise template-matched installed commands with temporary worker and agent records."""
+    shell = codex_hook_shell()
+    if not shell:
+        return [], "Codex command-hook shell profile is unverified or unavailable on this platform"
+    session_id = "tagteam-command-check"
+    agent = {"agent_id": "check-agent", "agent_type": "default", "model": "check-model"}
+    shell_tool = "Bash"
+    cases = [
+        ("SessionStart", "startup", "startup", {"source": "startup"}),
+        ("UserPromptSubmit", "first prompt", "", {"prompt": "HARNESS ROLE: DELEGATE\nwork"}),
+        ("PreToolUse", "deny", shell_tool, {"tool_name": shell_tool, "tool_input": {"command": "git commit -m check"}}),
+        ("PreToolUse", "allow", shell_tool, {"tool_name": shell_tool, "tool_input": {"command": "git status"}}),
+        ("SubagentStart", "model record", agent["agent_type"], agent),
+    ]
+    with tempfile.TemporaryDirectory() as tmp:
+        state = Path(tmp) / "state"
+        env = {k: v for k, v in os.environ.items() if k != "HARNESS_DELEGATE_RUN"}
+        env.update(TAGTEAM_STATE_DIR=str(state), PYTHONDONTWRITEBYTECODE="1")
+        deadline = time.monotonic() + CODEX_COMMAND_BUDGET
+        for event, name, selector, fields in cases:
+            label = f"codex hook command '{event} {name}'"
+            selected = [entry for entry in commands[event] if matcher_hits(entry[0], selector)]
+            if not selected:
+                return [f"{label}: no managed hook matches the test event"], None
+            payload = dict(fields, cwd=str(target), session_id=session_id, hook_event_name=event)
+            for _, timeout, command in selected:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return [f"{label}: total command check deadline expired"], None
+                try:
+                    p = run_bounded(shell + [command], json.dumps(payload, ensure_ascii=False), env,
+                                    min(timeout, remaining), str(target))
+                except subprocess.TimeoutExpired:
+                    limit = "total command check deadline" if remaining < timeout else f"hook timeout ({timeout}s)"
+                    return [f"{label}: no answer within the {limit}"], None
+                except OSError as exc:
+                    return [f"{label}: {exc}"], None
+                out, err = p.stdout.strip(), p.stderr.strip()
+                if name == "deny":
+                    ok = codex_command_denied(out, err)
+                elif event == "SessionStart":
+                    ok = out.startswith("TAGTEAM: role=pending host=codex ") and not err
+                else:
+                    ok = not out and not err
+                if p.returncode != 0 or not ok:
+                    return [f"{label}: unexpected exit {p.returncode}, stdout {out[:120]!r}, stderr {err[:120]!r}"], None
+            try:
+                if event == "UserPromptSubmit":
+                    record = json.loads((state / "sessions" / f"{session_id}.json").read_text(encoding="utf-8"))
+                    if record["role"] != "worker" or record["host"] != "codex":
+                        raise ValueError("role or host did not match")
+                if event == "SubagentStart":
+                    records = (state / "agents.jsonl").read_text(encoding="utf-8").splitlines()
+                    expected = dict(agent, host="codex", session_id=session_id)
+                    if not any(all(record.get(key) == value for key, value in expected.items())
+                               for record in map(json.loads, records) if isinstance(record, dict)):
+                        raise ValueError("session, agent or model did not match")
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                return [f"{label}: missing or invalid state evidence ({exc})"], None
+    return [], None
+
+
 def cli_argv(host):
     """The host's CLI as an argv list: TAGTEAM_CLI_<VENDOR> (a JSON list, as run.py reads it) or the PATH entry."""
     key, exe = {"claude": ("CLAUDE", "claude"), "codex": ("OPENAI", "codex"), "agy": ("GOOGLE", "agy")}[host]
@@ -2274,14 +2423,23 @@ def check(target, source=None, host=None, live=False, plat=None, runner=None):
             show("hook commands (agy)", *(hook_command_agy(target, agy_entry) if agy_entry else ([], agy_why)))
         else:
             show("handler (codex)", *handler_codex(target, source))
+            commands, why = codex_runnable_hooks(target, source)
+            print("  note     Codex command check covers template-matched managed hooks with synthetic events")
+            show("hook commands (codex)", *(hook_command_codex(target, commands) if commands else ([], why)))
     if live and shown == "agy" and not agy_entry:  # agy would run whatever the file says
         print(f"live (agy): unverified ({agy_why})")
+    elif live and shown == "codex" and codex_guard_path_problem(target):
+        print("live (codex): unverified (the guard path is unsafe for a Codex hook command)")
     elif live:
         status, text = live_check(target, shown)
         failed |= status == "FAILED"
+        if shown == "codex" and status == "ok":
+            text = "UserPromptSubmit role recording only; " + text
         print(f"live ({shown}): {status} ({text})")
     else:
         print(f"live ({shown}): unverified (not requested; --live runs the real {shown} CLI once and costs tokens)")
+    if shown == "codex":
+        print("live PreToolUse protection (codex): unverified (the live check uses a no-tool prompt)")
     weekly_report(target, plat, runner or run_cmd)  # looked up now, so that a test can replace it
     print("check: " + ("FAILED" if failed else "ok"))
     return 1 if failed else 0

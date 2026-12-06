@@ -22,6 +22,7 @@ REAL_GUARD = INSTALL.parent / "harness/tagteam/role_guard.py"
 REAL_PAYLOADS = INSTALL.parent / "harness/tagteam/tests/fixtures/codex_payloads.json"
 REAL_SETTINGS = INSTALL.parent / "harness/claude/settings.json"
 REAL_AGY_HOOKS = INSTALL.parent / "harness/agy/hooks.json"
+REAL_CODEX_HOOKS = INSTALL.parent / "harness/codex/hooks.json"
 sys.path.insert(0, str(INSTALL.parent))
 import install  # noqa: E402
 
@@ -569,6 +570,151 @@ class InstallTests(unittest.TestCase):
         code, out, _ = self.codex_check()
         self.assertEqual(code, 1)
         self.assertIn("hooks.json is missing", out)
+
+    def use_real_codex_hooks(self):
+        self.use_real_guard()
+        shutil.copy(REAL_CODEX_HOOKS, self.src / "harness/codex/hooks.json")
+
+    @unittest.skipIf(os.name == "nt", "POSIX Codex shell profile")
+    def test_codex_check_runs_matching_installed_commands_in_project_with_temporary_state(self):
+        import pwd
+
+        self.dst = self.dst.parent / "project \ud55c\uae00 with spaces"
+        self.use_real_codex_hooks()
+        self.assertEqual(self.run_install()[0], 0)
+        installed = self.hooks()
+        installed["hooks"]["SessionStart"].append({"hooks": [{"type": "command", "command": "exit 94"}]})
+        self.write_hooks(installed)
+        original = self.hooks_path().read_bytes()
+        seen = []
+        run = install.run_bounded
+        persistent_state = self.dst.parent / "persistent"
+
+        def spy(argv, input_text, env, timeout, cwd):
+            payload = json.loads(input_text)
+            event = payload["hook_event_name"]
+            definition = installed["hooks"][event][0]["hooks"][0]
+            self.assertEqual(argv, ["/bin/sh", "-c", definition["command"]])
+            self.assertEqual(cwd, str(self.dst.resolve()))
+            self.assertEqual(payload["cwd"], cwd)
+            self.assertEqual(timeout, definition["timeout"])
+            state = Path(env["TAGTEAM_STATE_DIR"])
+            self.assertNotEqual(state, persistent_state)
+            seen.append((event, state))
+            return run(argv, input_text, env, timeout, cwd)
+
+        with mock.patch.object(install, "run_bounded", spy), \
+                mock.patch.object(pwd, "getpwuid", return_value=mock.Mock(pw_shell="/bin/sh")):
+            code, out, _ = self.codex_check(TAGTEAM_STATE_DIR=str(persistent_state))
+        self.assertEqual(code, 0, out)
+        self.assertIn("hook commands (codex): ok", out)
+        self.assertEqual([event for event, _ in seen],
+                         ["SessionStart", "UserPromptSubmit", "PreToolUse", "PreToolUse", "SubagentStart"])
+        self.assertEqual(len({state for _, state in seen}), 1)
+        self.assertFalse(seen[0][1].exists())
+        self.assertFalse(persistent_state.exists())
+        self.assertEqual(self.hooks_path().read_bytes(), original)
+
+    @unittest.skipIf(os.name == "nt", "POSIX Codex shell profile")
+    def test_codex_command_check_rejects_silent_missing_role_and_model_records(self):
+        self.use_real_codex_hooks()
+        self.run_install()
+        run = install.run_bounded
+
+        for missing in ("UserPromptSubmit", "SubagentStart"):
+            with self.subTest(event=missing):
+                def skip_record(argv, input_text, env, timeout, cwd):
+                    if json.loads(input_text)["hook_event_name"] == missing:
+                        return subprocess.CompletedProcess(argv, 0, "", "")
+                    return run(argv, input_text, env, timeout, cwd)
+
+                with mock.patch.object(install, "run_bounded", skip_record):
+                    code, out, _ = self.codex_check()
+                self.assertEqual(code, 1, out)
+                self.assertIn("hook commands (codex): FAILED", out)
+                self.assertRegex(out, rf"hook command '{missing} [^']+': missing or invalid state evidence")
+
+    @unittest.skipIf(os.name == "nt", "POSIX Codex shell profile")
+    def test_codex_command_check_uses_configured_timeout(self):
+        self.use_real_codex_hooks()
+        source = self.src / "harness/codex/hooks.json"
+        doc = json.loads(source.read_text(encoding="utf-8"))
+        doc["hooks"]["SessionStart"][0]["hooks"][0]["timeout"] = 3
+        source.write_text(json.dumps(doc), encoding="utf-8")
+        self.run_install()
+
+        def timeout(argv, input_text, env, seconds, cwd):
+            self.assertEqual(seconds, 3)
+            raise subprocess.TimeoutExpired(argv, seconds)
+
+        with mock.patch.object(install, "run_bounded", timeout):
+            code, out, _ = self.codex_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("hook commands (codex): FAILED", out)
+        self.assertIn("no answer within the hook timeout (3s)", out)
+
+    def test_codex_command_check_skips_drifted_commands(self):
+        self.use_real_codex_hooks()
+        self.run_install()
+        doc = self.hooks()
+        event = doc["hooks"]["SessionStart"][0]["hooks"][0]
+        event["command"] += " && exit 94"
+        event["commandWindows"] += " && exit 94"
+        self.write_hooks(doc)
+        with mock.patch.object(install, "run_bounded", side_effect=AssertionError("drifted command ran")):
+            code, out, _ = self.codex_check()
+        self.assertEqual(code, 1, out)
+        self.assertIn("hook commands (codex): unverified (SessionStart has no complete match", out)
+
+    @unittest.skipIf(os.name == "nt", "POSIX Codex shell profile")
+    def test_codex_command_check_leaves_unknown_shell_unverified(self):
+        import pwd
+
+        self.use_real_codex_hooks()
+        self.run_install()
+        with mock.patch.object(pwd, "getpwuid", return_value=mock.Mock(pw_shell="/unverified/shell")), \
+                mock.patch.object(install, "run_bounded", side_effect=AssertionError("unverified shell ran")):
+            code, out, _ = self.codex_check()
+        self.assertEqual(code, 0, out)
+        self.assertIn("hook commands (codex): unverified (Codex command-hook shell profile", out)
+
+    @unittest.skipIf(os.name == "nt", "POSIX guard path fixtures")
+    def test_codex_rejects_unsafe_guard_path_before_install_update_repair_and_check(self):
+        self.use_real_codex_hooks()
+        for name in ("with$variable", "with`backtick`", 'with"quote', "with\\backslash", "with\nnewline"):
+            with self.subTest(name=name):
+                self.dst = self.dst.parent / name
+                code, _, err = self.run_main()
+                self.assertEqual(code, 0, err)
+                self.assertIn("Codex hooks not installed", err)
+                self.assertFalse(self.hooks_path().exists())
+
+                self.hooks_path().parent.mkdir(parents=True, exist_ok=True)
+                original = b'{ "hooks": {"SessionStart": [{"hooks": [{"command": "user hook"}]}]} }\n'
+                self.hooks_path().write_bytes(original)
+                self.assertIn("Codex hooks not installed", self.run_main("--update")[2])
+                for args in (("--repair-hooks",), ("--repair-hooks", "--yes")):
+                    code, _, err = self.run_main(*args)
+                    self.assertEqual(code, 1, err)
+                    self.assertIn("cannot be used literally in a Codex hook command", err)
+                with mock.patch.object(install, "run_bounded", side_effect=AssertionError("unsafe command ran")):
+                    code, out, _ = self.codex_check()
+                self.assertEqual(code, 1, out)
+                self.assertIn("hook commands (codex): unverified", out)
+                self.assertIn("cannot be used literally in a Codex hook command", out)
+                self.assertEqual(self.hooks_path().read_bytes(), original)
+                self.assertEqual(list(self.hooks_path().parent.glob("hooks.json*")), [self.hooks_path()])
+
+    def test_codex_windows_guard_path_rejects_expansion_and_preserves_separators(self):
+        for name in ("%TEMP%", "has!bang"):
+            self.dst = self.dst.parent / name
+            with mock.patch.object(install, "is_windows", return_value=True):
+                code, _, err = self.run_main("--repair-hooks")
+                self.assertEqual(code, 1, err)
+                self.assertIn("cannot be used literally in a Codex hook command", err)
+        with mock.patch.object(install, "is_windows", return_value=True), \
+                mock.patch.object(Path, "resolve", return_value=r"C:\test\space " + "\ud55c\uae00" + r"\project"):
+            self.assertIsNone(install.codex_guard_path_problem(self.dst))
 
     def test_check_codex_needs_the_codex_files(self):
         self.use_real_guard()
@@ -1310,6 +1456,14 @@ class InstallTests(unittest.TestCase):
         self.assertIn("trust them", self.live_codex(writes=False)[1])
         self.assertIn("exited 1", self.live_codex(exit_code=1)[1])
 
+    def test_codex_live_reports_role_record_only_and_leaves_pretooluse_unverified(self):
+        self.use_real_guard()
+        self.run_install()
+        code, out, _, _ = self.live_codex()
+        self.assertEqual(code, 0, out)
+        self.assertIn("live (codex): ok (UserPromptSubmit role recording only", out)
+        self.assertIn("live PreToolUse protection (codex): unverified", out)
+
     def test_live_check_needs_the_record_of_the_reported_session_not_any_codex_record(self):
         self.use_real_guard()
         self.run_install()
@@ -1670,14 +1824,14 @@ class InstallTests(unittest.TestCase):
         real_unlink = Path.unlink
 
         def unlink(path, *args, **kwargs):
-            if path == self.bench:
+            if path.resolve() == self.bench.resolve():
                 raise PermissionError("benchmark is open")
             return real_unlink(path, *args, **kwargs)
 
         with mock.patch.object(Path, "unlink", unlink):
             code, out = self.run_install("--update")
         self.assertEqual(code, 0)
-        self.assertIn(str(self.bench), out)
+        self.assertIn(str(self.bench.resolve()), out)
         self.assertIn("benchmark is open", out)
         self.assertTrue(self.bench.exists())
         self.assertEqual(self.run_install("--update")[0], 0)
@@ -1718,13 +1872,14 @@ class InstallTests(unittest.TestCase):
             path.parent.mkdir()
             path.write_bytes(content)
         with mock.patch.object(install, "RETIRED_SKILL_BLOBS", {digest}):
-            self.assertEqual(dict(install.retired_skills(self.dst)), {claude.parent: True, codex.parent: False})
-            self.assertEqual(install.skill_copy_errors(self.dst), [])
+            self.assertEqual(dict(install.retired_skills(self.dst.resolve())),
+                             {claude.parent.resolve(): True, codex.parent.resolve(): False})
+            self.assertEqual(install.skill_copy_errors(self.dst.resolve()), [])
             code, out = self.run_install("--update")
         self.assertEqual(code, 0)
         self.assertFalse(claude.parent.exists())
         self.assertEqual(codex.read_bytes(), data + b"user edit\n")
-        self.assertIn(str(codex.parent), out)
+        self.assertIn(str(codex.parent.resolve()), out)
 
     def test_linked_retired_skill_is_preserved(self):
         self.run_install()

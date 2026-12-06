@@ -90,7 +90,7 @@ Every row is an accident check. The right-hand column is what it does not stop.
 |---|---|---|
 | New session needs `model` and `effort` | PreToolUse on `mcp__ccd_session__start_session`: deny unless both are set; a call carrying only a `proposal_id` is allowed | any session opened through another tool |
 | Workers do not commit or push | PreToolUse on shell tools (agy: `run_command`): deny when the command matches `git commit` or `git push` in plain forms, including after `git -C <path>` or other leading options | aliases, variables, scripts, other tools |
-| Workers do not delegate | PreToolUse: deny `start_session`, `Agent`, `spawn_agent` and agy's `invoke_subagent` for a worker | a worker using another route to a CLI |
+| Workers do not delegate | PreToolUse denies `start_session`, `Agent`, Codex `spawn_agent` and `followup_task`, and agy's `invoke_subagent` for a worker | a worker using another route to a CLI |
 | Workers do not edit the control plane | PreToolUse on the edit tools (Claude), on `apply_patch` (Codex) and on `write_file` and `edit_file` (agy): deny a path in `.claude/`, `.codex/`, `.agents/`, `AGENTS.md`, `CLAUDE.md` | writes through a shell, scripts |
 | Codex agents get a model and effort | PreToolUse on `spawn_agent`: a custom agent must omit them (its definition fixes them), any other type needs both | an agent opened by another tool |
 | Launcher workers do not launch workers | `run.py` refuses when `HARNESS_DELEGATE_RUN=1` | a session worker (the hook covers it, not the launcher) |
@@ -111,6 +111,9 @@ Notes:
   working directory, so the installer writes the guard's absolute path into `.codex/hooks.json` once and then keeps the
   file. Codex ties its trust to that path and to the hook definition, so the file is not rewritten on update (what to do
   after a move: manual section 1.2).
+- The installer rejects Codex guard paths that cannot be written literally into a quoted hook command. The Codex
+  command check exercises matching managed definitions with synthetic events in the project directory and temporary
+  state. The live no-tool prompt verifies role recording, and the live PreToolUse result stays unverified.
 - Review independence (by maker) rests on the router (`--author-vendor`) and the orchestrator's duty to use it. There is no hook
   for it.
 

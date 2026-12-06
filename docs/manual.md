@@ -126,7 +126,11 @@ a failure ends with `check: FAILED` (exit code 1), otherwise `check: ok`.
   `git commit` and `invoke_subagent` (`deny`), a worker's `git status` and the orchestrator's `invoke_subagent` (`ask`), a
   broken payload (`ask`), SessionStart (an object), the first model call of an orchestrator (`{}`), and the first model
   call without user input (`{}`, and a worker record is written). It uses a temporary state folder.
-- **hook commands**: for agy, the PreToolUse commands of `.agents/hooks.json` run exactly as written, the way agy runs them
+- **hook commands**: for Codex, the installed `.codex/hooks.json` commands that match the managed template run as written
+  from the project folder, with synthetic events and a temporary state folder. The check verifies startup output,
+  the first prompt's worker record, a denied and an allowed tool call, and the subagent model record. It reports
+  `unverified` when it cannot reproduce the command shell or establish a match to the installed definitions.
+  For agy, the PreToolUse commands of `.agents/hooks.json` run exactly as written, the way agy runs them
   (`cmd /c` on Windows, `sh -c` elsewhere), from the folder `.agents`, within each hook's own timeout. A worker's `git commit`
   must be denied and `git status` must get `ask`; a bad quote, a wrong guard path, a missing interpreter or an answer that
   comes too late is a failure.
@@ -137,7 +141,8 @@ a failure ends with `check: FAILED` (exit code 1), otherwise `check: ok`.
   `--schedule` registers it daily). With policy `weekly`, a missing machine task or a project that is not registered is a WARN too.
   What the scheduler or the registry could not tell is printed `unverified`; the check reads and changes nothing there.
 - **live** (`--live`, uses tokens): runs the real CLI once as a marked worker and requires a valid role record. On Codex
-  run it only after trusting the hooks (section 1.2): untrusted hooks write no record. On agy it starts `agy -p` with the
+  run it after trusting the hooks (section 1.2). The no-tool prompt checks live `UserPromptSubmit` role recording.
+  Live `PreToolUse` protection is reported separately as `unverified`. On agy it starts `agy -p` with the
   first google C-grade default model of `models.json`, mode `accept-edits`, an empty allow list and no host variables, and
   looks for a role record written after the start. If agy prints a conversation id the record named by it must say
   `worker` with host `agy`; if not, exactly one new agy record, a worker, counts as ok, and several new records leave the
@@ -183,12 +188,15 @@ with `/hooks`; until then the role guard is off there. Two steps, in this order:
 codex asks in a new folder, or `codex exec --trust`), then trust the **hooks**; without the first, Codex does not load the
 project's `.codex/hooks.json` at all. `.codex/hooks.json` is machine-local: it holds the absolute path of the guard, the
 installer adds an ignore rule for it, and the installer never rewrites an existing file.
+The Codex hook path may contain spaces and non-ASCII text. If it contains control characters or characters that
+can change the quoted command, the installer skips writing the Codex hook file, repair exits before making
+a backup, and the Codex check reports the path error.
 
 **On a new machine or a fresh clone:** `python3 install.py <project dir> --update --yes`, then `--check --host <host>` for
 each host you use (Codex also needs the two trust steps above: the project, then the hooks).
 
-**What `--check --host codex` warns about.** These are warnings, not errors; the proof that the hooks run is still
-`--check --live`. Your files under `$CODEX_HOME` (default `~/.codex`) are read, never written; a file that is missing,
+**What `--check --host codex` warns about.** Use `--check --live` to verify live role recording. Your files under
+`$CODEX_HOME` (default `~/.codex`) are read, never written; a file that is missing,
 larger than 1 MB, not a regular file or not valid is reported `unverified`, quietly.
 
 - `your Codex rules allow "git commit" (<file>): ...` (also `"git push"`): a `prefix_rule` in `rules/*.rules` that allows
@@ -352,8 +360,9 @@ Details per operation: [hosts.md](../harness/skills/cycle/hosts.md). What to do 
 1. Install (or `--update`), then run `python3 install.py <project dir> --check --host codex`.
 2. Start `codex` in the project's **main checkout** (a worktree session needs `--add-dir <state folder>`), run `/hooks` and
    trust the tagteam entries (section 1.2). Optionally run `--check --host codex --live` now, then give it the mission.
-3. Workers are Codex subagents (`spawn_agent`, `followup_task`, `wait_agent`; the orchestrator must wait for them before
-   ending its turn) or `run.py` workers on another vendor.
+3. Workers are Codex subagents or `run.py` workers on another vendor. The orchestrator uses `spawn_agent` and
+   `followup_task` for assignment and waits for its subagents before ending the turn. Workers can report with
+   `send_message` and use agent status and wait tools.
 4. The Codex sandbox protects `.git` and does not let nested CLIs start, so `git add/commit`, branches, worktrees and
    every `run.py` launch are escalation requests. Interactive Codex shows each as an approval prompt: a small mission
    (design, implementation, one review, two commits) shows one prompt per commit, branch, worktree, `run.py` launch and

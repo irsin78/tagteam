@@ -42,6 +42,10 @@ AGY_ARG_LIMIT = 30000  # characters of the serialized command; Windows stops nea
 REPORT_CHARS = 4000
 HASH_MAX_PATHS = 2000  # git check: content hashes of listed files; beyond this the check is partial
 HASH_MAX_BYTES = 50 * 1024 * 1024
+GIT_MAX_OUTPUT = 8 * 1024 * 1024  # per index or status command
+GIT_MAX_DEPTH = 4
+GIT_MAX_SUBMODULES = 32
+GIT_SNAPSHOT_SECONDS = 30
 CONTROL_HASH_CAP = 16 * 1024 * 1024  # a control-plane file over this is compared by size and time, not read
 FLAGS = re.I | re.S
 CLAUDE_EX = re.compile(
@@ -63,6 +67,7 @@ TRY_AGAIN = re.compile(r"try again at (?:([A-Za-z]{3,9})\.? (\d{1,2})(?:st|nd|rd
                        r"(\d{1,2}):(\d{2})\s*([AP]M)", re.I)
 AGY_LABEL = re.compile(r'Propagating selected model override to backend: label="([^"]+)"')
 CODEX_MODEL = re.compile(r"^model:\s*(\S+)", re.M)
+CODEX_SESSION = re.compile(r"^session id:[ \t]*([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})[ \t]*$")
 PRIORITY = [("exhausted", 3), ("git_head_moved", 7), ("control_plane_changed", 10), ("hooks_not_run", 11),
             ("refused", 12), ("timeout", 5), ("model_mismatch", 4), ("wrote_files", 8), ("cli_failed", 1), ("no_output", 6)]
 # Machine-local files git ignores, so `git status` never shows a change: kept by content hash (see control_path).
@@ -296,25 +301,44 @@ def _under(path, dirs):
     return any(path == d or path.startswith(d + os.sep) for d in dirs)
 
 
-def hash_file(path, room):
-    """Return (digest, bytes read). None means over budget; 'dir' means skip (directory, submodule)."""
+def hash_file(path, room, deadline=float("inf")):
+    """Return (digest, bytes read). A budget marker or unreadable file makes the snapshot partial."""
+    used = 0
     try:
-        if os.path.islink(path):
-            return "link:" + hashlib.sha256(os.readlink(path).encode("utf-8", "replace")).hexdigest(), 0
-        if os.path.isdir(path):
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return "missing", 0
+    except OSError:
+        return "unreadable", 0
+    try:
+        if stat.S_ISLNK(info.st_mode):
+            digest = hashlib.sha256(os.fsencode(os.readlink(path))).hexdigest()
+            return "link:" + digest, 0
+        if stat.S_ISDIR(info.st_mode):
             return "dir", 0
-        if not os.path.exists(path):
-            return "missing", 0
-        size = os.path.getsize(path)
-        if size > room:
+        if not stat.S_ISREG(info.st_mode):
+            return "unreadable", 0
+        if info.st_size > room:
             return None, 0
         digest = hashlib.sha256()
         with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
+            remaining = info.st_size
+            while remaining:
+                if time.monotonic() >= deadline:
+                    return None, used
+                chunk = fh.read(min(1 << 20, remaining))
+                if not chunk:
+                    return "unreadable", used
                 digest.update(chunk)
-        return digest.hexdigest(), size
+                used += len(chunk)
+                remaining -= len(chunk)
+            after = os.fstat(fh.fileno())
+            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                    info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+                return "unreadable", used
+        return digest.hexdigest(), used
     except OSError:
-        return "unreadable", 0
+        return "unreadable", used
 
 
 def _parse_status(raw, root, skip):
@@ -344,57 +368,182 @@ def _parse_status(raw, root, skip):
     return lines, paths, origs
 
 
-def git_snapshot(cwd, exclude=()):
-    """Return (snapshot, problem). (None, None): not a git work tree, or no git: skip silently.
-    (None, text): git failed. The snapshot has head, ref (symbolic HEAD, "" when detached), the
-    `status --porcelain` lines, a sha256 per listed file and `partial` when the hash limits were hit.
-    Directories in `exclude` (the launcher's own files) are left out when inside the work tree."""
-    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+def _git_snapshot_output(argv, env, timeout):
+    """Read capped Git output without giving a large index or work tree unbounded memory."""
+    output = []
+    kwargs = {} if _is_windows() else {"start_new_session": True}
+    with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=env, **kwargs) as proc:
+        def read():
+            try:
+                output.append(proc.stdout.read(GIT_MAX_OUTPUT + 1))
+            except OSError:
+                pass
 
-    def git(*a):
-        return subprocess.run(["git", "-C", cwd] + list(a), capture_output=True, timeout=30, env=env)
+        reader = threading.Thread(target=read, daemon=True)
+        started = time.monotonic()
+        reader.start()
+        reader.join(timeout)
+        if reader.is_alive():
+            kill_tree(proc)
+            reader.join()
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if not output or len(output[0]) > GIT_MAX_OUTPUT:
+            proc.kill()
+            raise ValueError("Git output exceeded its byte limit or could not be read")
+        try:
+            code = proc.wait(timeout=max(0, timeout - (time.monotonic() - started)))
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            raise
+    if code:
+        raise ValueError("git %s failed (exit %d)" % (argv[5], code))
+    return os.fsdecode(output[0])
+
+
+def git_snapshot(cwd, exclude=()):
+    """Return (snapshot, problem). A missing root is skipped; incomplete child evidence is partial."""
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
+    deadline = time.monotonic() + GIT_SNAPSHOT_SECONDS
+
+    def git(tree, *args, bounded=False):
+        timeout = deadline - time.monotonic()
+        argv = ["git", "-C", tree, "-c", "core.fsmonitor=false", *args]
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(argv, GIT_SNAPSHOT_SECONDS)
+        if bounded:
+            return _git_snapshot_output(argv, env, timeout)
+        return subprocess.run(argv, capture_output=True, timeout=timeout, env=env)
 
     def text(res):
-        return res.stdout.decode("utf-8", errors="replace")
+        return os.fsdecode(res.stdout).rstrip("\r\n")
+
+    def metadata(tree):
+        head = git(tree, "rev-parse", "--verify", "HEAD")
+        ref = git(tree, "symbolic-ref", "-q", "HEAD")
+        if ref.returncode not in (0, 1):
+            raise ValueError("git symbolic-ref failed")
+        if head.returncode and (ref.returncode or git(tree, "show-ref", "--verify", "--quiet", text(ref)).returncode != 1):
+            raise ValueError("git HEAD could not be read")
+        return {"head": text(head) if head.returncode == 0 else "",
+                "ref": text(ref) if ref.returncode == 0 else ""}
+
+    def collect(tree, prefix, depth):
+        nonlocal used, hashed
+        raw = git(tree, "status", "--porcelain", "-z", "--untracked-files=all", "--ignore-submodules=dirty", bounded=True)
+        lines, paths, origs = _parse_status(raw, tree, skip)
+        status_by_tree[prefix] = sorted(line[:3] + prefix + line[3:] for line in lines)
+        if not depth:
+            snapshot["control"] = control_digests(tree, [path for path, _ in paths] + origs)
+        changed = {path for path, _ in paths}
+        deleted = {line[3:] for line in lines if "D" in line[:2]}
+        gitlinks = set()
+        conflicted = set()
+        index = {}
+        try:
+            raw = git(tree, "ls-files", "--stage", "-z", bounded=True)
+            for entry in raw.split("\0"):
+                if not entry:
+                    continue
+                metadata_text, path = entry.split("\t", 1)
+                mode, _, stage = metadata_text.split()
+                if mode == "160000":
+                    (gitlinks if stage == "0" else conflicted).add(path)
+                if depth and path in changed:
+                    index.setdefault(path, []).append(metadata_text)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            partial.add("%s: %s" % (prefix.rstrip("/") or ".", exc))
+        else:
+            staged.update((prefix + path, tuple(entries)) for path, entries in index.items())
+        del raw
+        for path, full in sorted(paths):
+            if time.monotonic() >= deadline:
+                partial.add("Git snapshot time limit")
+                return
+            if hashed >= HASH_MAX_PATHS:
+                partial.add("file hash budget exceeded")
+                break
+            digest, size = hash_file(full, HASH_MAX_BYTES - used, deadline)
+            used += size
+            if digest is None:
+                partial.add("file hash budget or time limit exceeded")
+            elif digest == "unreadable" or (digest == "missing" and path not in deleted):
+                partial.add("%s could not be read" % (prefix + path))
+            elif digest != "dir":
+                hashes[prefix + path] = digest
+                hashed += 1
+
+        for path in conflicted:
+            partial.add("%s has a conflicted gitlink" % (prefix + path))
+        for path in sorted(gitlinks - conflicted):
+            if time.monotonic() >= deadline:
+                partial.add("Git snapshot time limit")
+                return
+            child = os.path.join(tree, path)
+            name = prefix + path
+            if _under(os.path.normcase(os.path.normpath(child)), skip):
+                continue
+            try:
+                real = os.path.realpath(child)
+                if os.path.normcase(real) != os.path.normcase(child) or real in visited:
+                    raise ValueError("submodule path is a link or repeats a work tree")
+                if not _under(real, (tree,)) or real == tree:
+                    raise ValueError("submodule path is outside its parent")
+                try:
+                    info = os.lstat(child)
+                except FileNotFoundError:
+                    continue
+                if not stat.S_ISDIR(info.st_mode):
+                    raise ValueError("submodule path is not a directory")
+                try:
+                    marker = os.lstat(os.path.join(child, ".git"))
+                except FileNotFoundError:
+                    with os.scandir(child) as contents:
+                        if next(contents, None) is None:
+                            continue
+                    raise ValueError("nonempty submodule directory has no .git marker")
+                if not (stat.S_ISREG(marker.st_mode) or stat.S_ISDIR(marker.st_mode)):
+                    raise ValueError("submodule .git marker is not a file or directory")
+                if depth >= GIT_MAX_DEPTH or len(visited) > GIT_MAX_SUBMODULES:
+                    partial.add("submodule depth or count limit exceeded")
+                    continue
+                visited.add(real)
+                top = git(child, "rev-parse", "--show-toplevel")
+                if top.returncode or os.path.normcase(os.path.realpath(text(top))) != os.path.normcase(real):
+                    raise ValueError("submodule work tree could not be verified")
+                submodules[name] = metadata(child)
+                collect(child, name + "/", depth + 1)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                partial.add("%s: %s" % (name, exc))
+
     try:
-        inside = git("rev-parse", "--is-inside-work-tree")
+        inside = git(cwd, "rev-parse", "--is-inside-work-tree")
         if inside.returncode != 0:
-            msg = inside.stderr.decode("utf-8", errors="replace").strip()
+            msg = os.fsdecode(inside.stderr).strip()
             if "not a git repository" in msg.lower():
                 return None, None
             return None, "git rev-parse failed: " + msg[:120]
-        if text(inside).strip() != "true":
+        if text(inside) != "true":
             return None, None
-        top = git("rev-parse", "--show-toplevel")
-        head = git("rev-parse", "HEAD")  # fails in a repository without commits: treated as ""
-        ref = git("symbolic-ref", "-q", "HEAD")  # fails when detached: treated as ""
-        status = git("status", "--porcelain", "-z", "--untracked-files=all")
+        top = git(cwd, "rev-parse", "--show-toplevel")
+        if top.returncode:
+            return None, "git work tree could not be located"
+        root = os.path.realpath(text(top))
+        skip = [os.path.normcase(os.path.realpath(d)) for d in exclude]
+        snapshot = metadata(root)
+        status_by_tree, hashes, staged, submodules, partial = {}, {}, {}, {}, set()
+        used = hashed = 0
+        visited = {root}
+        collect(root, "", 0)
     except FileNotFoundError:
         return None, None
     except subprocess.TimeoutExpired:
         return None, "git timed out"
-    except (OSError, subprocess.SubprocessError) as exc:
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
         return None, "%s: %s" % (type(exc).__name__, exc)
-    if top.returncode != 0 or status.returncode != 0:
-        return None, "git status failed: " + status.stderr.decode("utf-8", errors="replace").strip()[:120]
-    root = os.path.realpath(text(top).strip())
-    skip = [os.path.normcase(os.path.realpath(d)) for d in exclude]
-    lines, paths, origs = _parse_status(text(status), root, skip)
-    hashes, used, partial = {}, 0, False
-    for rel, full in sorted(paths):
-        if len(hashes) >= HASH_MAX_PATHS:
-            partial = True
-            break
-        digest, size = hash_file(full, HASH_MAX_BYTES - used)
-        if digest is None:
-            partial = True
-        elif digest != "dir":
-            hashes[rel] = digest
-            used += size
-    return {"head": text(head).strip() if head.returncode == 0 else "",
-            "ref": text(ref).strip() if ref.returncode == 0 else "",
-            "status": sorted(lines), "hashes": hashes, "partial": partial, "root": root,
-            "control": control_digests(root, [p for p, _ in paths] + origs)}, None
+    root_status = status_by_tree.pop("")
+    snapshot.update(root=root, status=root_status, child_status=status_by_tree, hashes=hashes,
+                    staged=staged, submodules=submodules, partial=bool(partial), partial_reasons=sorted(partial))
+    return snapshot, None
 
 
 def _where(snap):
@@ -406,16 +555,30 @@ def git_compare(before, after, read_only):
     flags, lines = set(), []
     if not before or not after:
         return flags, lines
-    if before["head"] != after["head"] or before["ref"] != after["ref"]:
-        flags.add("git_head_moved")
-        lines.append("ERROR: git HEAD moved during the run (%s -> %s); workers must not commit or switch branches"
-                     % (_where(before), _where(after)))
+    prior = before.get("submodules", {})
+    later = after.get("submodules", {})
+    pairs = [("", before, after)] + [(path, prior[path], later[path]) for path in sorted(prior.keys() & later.keys())]
+    for path, old, new in pairs:
+        if old["head"] != new["head"] or old["ref"] != new["ref"]:
+            flags.add("git_head_moved")
+            where = " in " + path if path else ""
+            lines.append("ERROR: git HEAD moved during the run%s (%s -> %s); workers must not commit or switch branches"
+                         % (where, _where(old), _where(new)))
     if read_only:
-        changed = sorted(set(before["status"]) ^ set(after["status"]))
+        old_status, new_status = before.get("child_status", {}), after.get("child_status", {})
+        changed = set(before["status"]) ^ set(after["status"])
+        for path in old_status.keys() & new_status.keys():
+            changed.update(set(old_status[path]) ^ set(new_status[path]))
+        changed = sorted(changed)
         shown = [" ".join(d.split(None, 1)) for d in changed]
         listed = {d[3:] for d in changed}
         shown += ["content of %s" % path for path in sorted(before["hashes"])
                   if path in after["hashes"] and before["hashes"][path] != after["hashes"][path] and path not in listed]
+        old_index, new_index = before.get("staged", {}), after.get("staged", {})
+        shown += ["index of %s" % path for path in sorted(old_index.keys() & new_index.keys())
+                  if old_index[path] != new_index[path] and path not in listed]
+        if not before.get("partial") and not after.get("partial"):
+            shown += ["submodule %s" % path for path in sorted(prior.keys() ^ later.keys()) if path not in listed]
         if shown:
             flags.add("wrote_files")
             lines.append("ERROR: a read-only run changed the work tree: %s%s"
@@ -542,20 +705,50 @@ def list_sessions(state):
         return None, "%s: %s" % (type(exc).__name__, exc)
 
 
-def hooks_ran(state, before, since):
-    """True when a role record of host codex with ts >= since appeared that `before` (file names) did not have, False
-    when none did, None when that cannot be told (a folder or a new record that cannot be read)."""
-    after = list_sessions(state)[0]
-    if before is None or after is None:
-        return None
-    unreadable = False
-    for name in sorted(n for n in after - before if n.endswith(".json")):
-        rec = parse_json(read_text(os.path.join(state, "sessions", name)))
-        if rec is None:
-            unreadable = True
-        elif rec.get("host") == "codex" and isinstance(rec.get("ts"), (int, float)) and rec["ts"] >= since:
-            return True
-    return None if unreadable else False
+def codex_header(err, require_prompt=False):
+    """Codex prints its metadata on stderr before the echoed user prompt."""
+    head = []
+    for line in err.splitlines():
+        if line.strip() == "user":
+            return head
+        head.append(line)
+    return [] if require_prompt else head
+
+
+def hooks_problem(state, baseline, header, since, until):
+    """Return the problem with this run's Codex role record, or None for a confirmed worker."""
+    before, problem = baseline
+    if problem:
+        return "session baseline could not be read (%s)" % problem
+    fields = [line for line in header if line.startswith("session id:")]
+    sid = CODEX_SESSION.fullmatch(fields[0]) if len(fields) == 1 else None
+    if not sid:
+        return "Codex session ID is missing, invalid or ambiguous"
+    name = sid.group(1) + ".json"
+    if name in before:
+        return "this Codex session's role record already existed before the run"
+    path = os.path.join(state, "sessions", name)
+    try:
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return "this Codex session's role record is unreadable"
+        with open(path, encoding="utf-8") as fh:
+            raw = fh.read(4097)
+    except FileNotFoundError:
+        return "no tagteam role record appeared for this Codex run: the project's hooks did not run (or could not write the record)"
+    except (OSError, UnicodeError):
+        return "this Codex session's role record is unreadable"
+    try:
+        rec = parse_json(raw) if len(raw) <= 4096 else None
+    except RecursionError:
+        rec = None
+    if not rec:
+        return "this Codex session's role record is invalid"
+    if rec.get("role") != "worker" or rec.get("host") != "codex":
+        return "this Codex session's role record does not identify a Codex worker"
+    ts = rec.get("ts")
+    if type(ts) not in (int, float) or not since <= ts <= until:
+        return "this Codex session's role record has a timestamp outside the run or an invalid timestamp"
+    return None
 
 
 # ---- reading results --------------------------------------------------------------------
@@ -625,12 +818,7 @@ def actual_model(vendor, model, effort, label, data, out, err, run_dir):
         keys = list((data or {}).get("modelUsage") or {})
         return (model if model in keys else (keys[0] if keys else None)), model in keys
     if vendor == "openai":
-        head = []  # codex prints its metadata header on stderr, before the echoed "user" prompt
-        for line in err.splitlines():
-            if line.strip() == "user":
-                break
-            head.append(line)
-        m = CODEX_MODEL.search("\n".join(head))
+        m = CODEX_MODEL.search("\n".join(codex_header(err)))
         return (m.group(1) if m else None), bool(m) and m.group(1) == model
     found = AGY_LABEL.findall(read_text(os.path.join(run_dir, "agy.log")))
     return (found[-1] if found else None), bool(found) and agy_label_matches(found[-1], label, effort)
@@ -1037,7 +1225,7 @@ def main(argv):
     plain = os.path.realpath(cwd)
     loose_before = {"control": control_digests(plain, [])} if git_before is None and problem is None else None  # no git
     main_before = tree_control(main_top, own_files) if main_top else None
-    sessions_before = list_sessions(state)[0] if args.vendor == "openai" else None
+    sessions_before = list_sessions(state) if args.vendor == "openai" else None
     t0 = time.time()
     start_error = None
     try:
@@ -1045,7 +1233,8 @@ def main(argv):
     except (OSError, ValueError) as exc:
         code, timed_out, start_error = -1, False, "%s: %s" % (type(exc).__name__, exc)
         write_text(os.path.join(run_dir, "stderr.txt"), start_error + "\n")
-    secs = int(time.time() - t0)
+    t1 = time.time()
+    secs = int(t1 - t0)
     git_after, problem_after = git_snapshot(cwd, own_files)
     problem = problem or problem_after
     if not problem and bool(git_before) != bool(git_after):
@@ -1062,10 +1251,11 @@ def main(argv):
         git_lines.append("WARNING: git check unavailable (%s)" % problem)
     elif git_before and (git_before["partial"] or git_after["partial"]):
         git_check = "partial"
-        git_lines.append("WARNING: git content check is partial (more than %d listed files or %d MB)"
-                         % (HASH_MAX_PATHS, HASH_MAX_BYTES >> 20))
+        reasons = sorted(set(git_before.get("partial_reasons", ())) | set(git_after.get("partial_reasons", ())))
+        git_lines.append("WARNING: git content check is partial (%s)" % "; ".join(reasons[:5]))
     else:
         git_check = "ok" if git_before else "skipped"
+    git_lines = [line.encode("utf-8", errors="backslashreplace").decode("utf-8") for line in git_lines]
     write_text(os.path.join(run_dir, "cmd.json"), json.dumps(
         {"argv": cmd, "cwd": cwd, "started": iso(start), "ended": iso(utc_now())}, indent=2) + "\n")
 
@@ -1094,21 +1284,15 @@ def main(argv):
             flags.add("no_output")
         if args.vendor == "openai":
             top = main_top or (git_before["root"] if git_before else cwd)  # Codex trusts the main checkout
-            ran = hooks_ran(state, sessions_before, int(t0))
-            trust = TRUST_WARNING.search(err)
-            if ran is False:
-                none = ("no tagteam role record appeared for this Codex run: the project's hooks did not run (or could "
-                        "not write the record)")
+            hook_problem = hooks_problem(state, sessions_before, codex_header(err, require_prompt=True), int(t0), t1)
+            if hook_problem:
                 flags.add("hooks_not_run")
                 check_lines.append("ERROR: %s. Codex skips project hooks until the project is trusted: run codex once "
                                    "in %s, trust the project, then trust the hooks with /hooks; `install.py %s --check "
-                                   "--host codex --live` confirms it. The worker ran without the role guard; review its "
-                                   "changes." % (none, top, top))
+                                   "--host codex --live` confirms it. Review the worker's changes." % (hook_problem, top, top))
+                trust = TRUST_WARNING.search(err)
                 if trust:
                     check_lines.append("CODEX: " + trust.group(0).strip())
-            elif ran is None:
-                check_lines.append("WARNING: hook check unavailable (the sessions folder or a new role record could not be "
-                                  "read)")
         head = last.lstrip("\ufeff \t\r\n").split("\n", 1)[0].rstrip()  # the first line of the answer
         if head.startswith("REFUSED:"):  # AGENTS.md: a worker that cannot do the task answers with this first line
             flags.add("refused")

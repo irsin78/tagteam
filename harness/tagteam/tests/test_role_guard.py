@@ -255,6 +255,65 @@ class RoleGuardTest(GuardCase):
             self.assertIn("warning", r.stderr)
         self.assertEqual(self.run_guard("PreToolUse", raw="[1]").returncode, 0)
 
+    def test_utf8_hook_input_preserves_worker_record_and_denials_under_ascii_stdio(self):
+        env = {"PYTHONIOENCODING": "ascii", "PYTHONUTF8": "0"}
+        message = "\ud55c\uae00 \U0001f680"
+        for host in ("claude", "codex"):
+            with self.subTest(host=host):
+                session = {"session_id": host + "-utf8", "cwd": self._tmp.name}
+                prompt = dict(session, prompt=message + "\nHARNESS ROLE: DELEGATE\nwork")
+                first = self.run_guard("UserPromptSubmit", host=host, env=env,
+                                       raw=json.dumps(prompt, ensure_ascii=False))
+                self.assertEqual((first.returncode, first.stdout, first.stderr), (0, "", ""))
+                path = os.path.join(self.state, "sessions", session["session_id"] + ".json")
+                with open(path, encoding="utf-8") as f:
+                    record = json.load(f)
+                self.assertEqual((record["role"], record["host"]), ("worker", host))
+
+                command = dict(session, tool_name="Bash", tool_input={"command": "git commit -m " + message})
+                result = self.run_guard("PreToolUse", host=host, env=env,
+                                        raw=json.dumps(command, ensure_ascii=False))
+                if host == "claude":
+                    self.assertEqual((result.returncode, result.stdout), (2, ""))
+                    self.assertIn("workers may not run git commit", result.stderr)
+                else:
+                    self.assert_codex_denied(result, "workers may not run git commit")
+                    patch = dict(session, tool_name="apply_patch", tool_input=self.patch(
+                        "*** Add File: AGENTS.md", "+" + message))
+                    result = self.run_guard("PreToolUse", host=host, env=env,
+                                            raw=json.dumps(patch, ensure_ascii=False))
+                    self.assert_codex_denied(result, "control plane")
+
+    def test_worker_unicode_control_plane_path_is_denied_under_ascii_and_cp949_stdio(self):
+        path = ".claude/\ud55c\uae00-\U0001f680.md"
+        payloads = {
+            "claude": {"tool_name": "Write", "tool_input": {"file_path": path, "content": "test"}},
+            "codex": {"tool_name": "apply_patch", "tool_input": self.patch("*** Add File: " + path, "+test")},
+        }
+        reason = f"tagteam: workers may not edit the control plane ({path})"
+        for encoding in ("ascii", "cp949"):
+            for host, fields in payloads.items():
+                with self.subTest(encoding=encoding, host=host):
+                    payload = dict(fields, session_id="unicode-path", agent_id="worker",
+                                   cwd=self._tmp.name, hook_event_name="PreToolUse")
+                    env = dict(os.environ, TAGTEAM_STATE_DIR=self.state, TAGTEAM_CONFIG_DIR=self.cfg,
+                               TAGTEAM_HOME=self.home, PYTHONIOENCODING=encoding, PYTHONUTF8="0")
+                    env.pop("HARNESS_DELEGATE_RUN", None)
+                    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+                    result = subprocess.run([sys.executable, GUARD, "PreToolUse", "--host", host], input=raw,
+                                            capture_output=True, env=env, timeout=30)
+                    expected_stderr = (reason + "\n").encode(encoding, errors="backslashreplace")
+                    self.assertEqual(result.stderr.replace(b"\r\n", b"\n"), expected_stderr)
+                    if host == "claude":
+                        self.assertEqual((result.returncode, result.stdout), (2, b""))
+                    else:
+                        self.assertEqual(result.returncode, 0)
+                        self.assertEqual(json.loads(result.stdout)["hookSpecificOutput"], {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": reason,
+                        })
+
     def test_session_start_prints_role_line(self):
         r = self.run_guard("SessionStart", {"session_id": "z"}, host="codex")
         self.assertEqual(r.returncode, 0)
@@ -357,11 +416,32 @@ class RoleGuardTest(GuardCase):
             f.write("description = 'x'\nname = 'reader'\n")
         self.assert_allowed(self.codex("spawn_custom", proj=proj))
 
-    def test_codex_worker_may_not_spawn_but_may_follow_up(self):
+    def test_codex_worker_may_not_spawn(self):
         self.assert_codex_denied(self.codex("spawn_default_with_args", agent_id="a1"), "may not spawn")
         self.assert_codex_denied(self.codex("spawn_custom", env={"HARNESS_DELEGATE_RUN": "1"}), "may not spawn")
-        self.assert_allowed(self.codex("followup_task"))
-        self.assert_allowed(self.codex("followup_task", agent_id="a1"))
+
+    def test_codex_followup_task_denied_for_workers_only(self):
+        fixture = codex_payloads()["followup_task"]
+        self.assert_allowed(self.run_guard("UserPromptSubmit", host="codex",
+                                           payload={"session_id": fixture["session_id"], "prompt": "hello"}))
+        for name in (fixture["tool_name"], "followup_task", "collaboration.followup_task"):
+            with self.subTest(tool_name=name):
+                self.assert_allowed(self.codex("followup_task", tool_name=name))
+            with self.subTest(tool_name=name, worker="subagent"):
+                self.assert_codex_denied(self.codex("followup_task", tool_name=name, agent_id="a1"),
+                                         "may not delegate follow-up tasks")
+            with self.subTest(tool_name=name, worker="launcher"):
+                self.assert_codex_denied(self.codex("followup_task", tool_name=name,
+                                                    env={"HARNESS_DELEGATE_RUN": "1"}),
+                                         "may not delegate follow-up tasks")
+
+    def test_codex_worker_collaboration_reporting_and_status_tools_are_allowed(self):
+        for action in ("send_message", "wait_agent", "list_agents"):
+            for name in (action, "collaboration" + action, "collaboration." + action):
+                with self.subTest(tool_name=name):
+                    self.assert_allowed(self.codex("followup_task", tool_name=name, agent_id="a1"))
+                    self.assert_allowed(self.codex("followup_task", tool_name=name,
+                                                   env={"HARNESS_DELEGATE_RUN": "1"}))
 
     def test_other_spawn_spellings(self):
         for name in ("spawn_agent", "collaboration.spawn_agent"):

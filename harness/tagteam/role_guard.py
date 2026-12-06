@@ -28,6 +28,7 @@ SHELL_TOOLS = {"Bash", "PowerShell", "shell", "exec_command", "shell_command", "
 # the other two spellings are kept for other Codex versions.
 SPAWN_TOOLS = {"collaborationspawn_agent", "spawn_agent", "collaboration.spawn_agent"}
 DELEGATE_TOOLS = {"Agent", START_SESSION} | SPAWN_TOOLS
+CODEX_FOLLOWUP_TOOLS = {"collaborationfollowup_task", "followup_task", "collaboration.followup_task"}
 # agy tool names count only on host agy; of the delegation tools only invoke_subagent is measured
 # (the other names come from agy's changelog).
 AGY_SHELL_TOOLS = {"run_command"}
@@ -470,6 +471,8 @@ def on_pre_tool(payload, host, worker=None, why=None):
     # [role] Workers may not delegate again (subagents lose the Agent tool by definition).
     if tool in delegate_tools and worker:
         block("worker sessions may not spawn subagents")
+    if host == "codex" and tool in CODEX_FOLLOWUP_TOOLS and worker:
+        block("worker sessions may not delegate follow-up tasks")
 
     # [role] Codex spawn: a custom agent runs on its definition's model and effort and silently
     # ignores spawn arguments; any other agent_type takes them and needs both.
@@ -868,7 +871,8 @@ def main(argv):
     if event not in HANDLERS:
         sys.stderr.write("tagteam: unknown event %r (ignored)\n" % event)
         return 0
-    raw = sys.stdin.read()
+    stdin_buffer = getattr(sys.stdin, "buffer", None)
+    raw = stdin_buffer.read().decode("utf-8") if stdin_buffer is not None else sys.stdin.read()
     payload = json.loads(raw) if raw.strip() else {}
     if not isinstance(payload, dict):
         raise ValueError("hook payload is not an object")

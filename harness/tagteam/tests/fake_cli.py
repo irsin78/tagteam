@@ -10,7 +10,9 @@ write_file (writes fake_written.txt in the cwd, then ok), commit (makes an empty
 Options, whatever the mode: FAKE_WRITE (JSON object path -> text, null deletes; relative paths are in the cwd) is
 applied first (FAKE_ANSWER: the answer text, default OK), then FAKE_LINK (JSON object path -> target: the file or folder is replaced by a symbolic link, on Windows a folder
 possibly by a junction); FAKE_STDERR is written to stderr; openai writes a role record like a Codex hook would, to
-$TAGTEAM_STATE_DIR/sessions, with host FAKE_SESSION (default codex; "none" writes nothing).
+$TAGTEAM_STATE_DIR/sessions, with host FAKE_SESSION (default codex; "none" writes nothing). A generated UUID is
+shared between the header and record. FAKE_SESSION_ID, FAKE_SESSION_HEADER, FAKE_RECORD_ID and FAKE_ROLE_BODY
+can override the session ID, header field, record filename stem or content.
 """
 import json
 import os
@@ -18,6 +20,7 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 
 QUOTA_TEXT = "the log says 429 usage limit reached"
 EPOCH = 1900000000
@@ -55,7 +58,7 @@ def replace_by_link(path, target):
     raise OSError("cannot make a link here")
 
 
-def apply_options(vendor):
+def apply_options(vendor, sid):
     for path, text in json.loads(os.environ.get("FAKE_WRITE") or "{}").items():
         if text is None:
             if os.path.exists(path):
@@ -71,8 +74,11 @@ def apply_options(vendor):
     if vendor == "openai" and host != "none":
         folder = os.path.join(os.environ["TAGTEAM_STATE_DIR"], "sessions")
         os.makedirs(folder, exist_ok=True)
-        with open(os.path.join(folder, "fake-%d.json" % os.getpid()), "w", encoding="utf-8") as fh:
-            json.dump({"role": "worker", "host": host, "ts": int(time.time())}, fh)
+        with open(os.path.join(folder, os.environ.get("FAKE_RECORD_ID", sid) + ".json"), "w", encoding="utf-8") as fh:
+            body = os.environ.get("FAKE_ROLE_BODY")
+            if body is None:
+                body = json.dumps({"role": "worker", "host": host, "ts": int(time.time())})
+            fh.write(body)
 
 
 def emit(code, out="", err=""):
@@ -98,9 +104,11 @@ def claude(args, mode, model):
     emit(0, json.dumps(body))
 
 
-def openai(args, mode, model):
+def openai(args, mode, model, sid, stdin):
     last = opt(args, "-o")
     header = {"wrong_model": "model: gpt-other-1\n", "no_model_field": ""}.get(mode, "model: %s\n" % model)
+    header += os.environ.get("FAKE_SESSION_HEADER", "session id: %s\n" % sid)
+    header += "user\n" + stdin + "\n"
     if mode in ("exhausted", "exhausted_epoch"):
         emit(1, "", "ERROR: You've hit your usage limit.\n")
     if mode == "exhausted_codex":  # the real codex wording: curly apostrophe, a local time to try again
@@ -158,7 +166,8 @@ def main():
                        "antigravity": os.environ.get("ANTIGRAVITY_CONVERSATION_ID"),
                        "pid": os.getpid(), "peek": peek,
                        "started": read_if_file(started)}, fh)
-    apply_options(vendor)
+    sid = os.environ.get("FAKE_SESSION_ID") or str(uuid.uuid4())
+    apply_options(vendor, sid)
     if mode == "crash":
         echo = "model: %s\nuser\n%s\n" % (opt(args, "-m"), stdin) if vendor == "openai" else ""
         emit(1, "", echo + "boom\n")
@@ -172,7 +181,9 @@ def main():
         subprocess.run(["git", "-c", "user.name=fake", "-c", "user.email=fake@example.invalid", "-c", "commit.gpgsign=false",
                         "commit", "--allow-empty", "-m", "fake"], capture_output=True)
     model = opt(args, "--model") or opt(args, "-m")
-    {"claude": claude, "openai": openai, "google": google}[vendor](args, mode, model)
+    if vendor == "openai":
+        openai(args, mode, model, sid, stdin)
+    {"claude": claude, "google": google}[vendor](args, mode, model)
 
 
 if __name__ == "__main__":
