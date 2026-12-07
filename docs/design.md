@@ -221,7 +221,8 @@ Both files use model IDs and effort names. Source-specific measurements and grad
 the data. The router applies the same eligibility checks to distributed and project-supplied settings.
 
 **Raises.** A unit starts at the grade its difficulty calls for (a review: the author's grade) and is never raised ahead of
-time. The router never raises on its own: a vendor without a qualifying cell hands the slot to another vendor at the same
+time. A review of the orchestrator's own change starts at that change's difficulty, not at the orchestrator's cell grade: the
+orchestrator's model and effort are the user's choice for the whole session and say nothing about one small fix. The router never raises on its own: a vendor without a qualifying cell hands the slot to another vendor at the same
 grade, and when none has one the route fails. Only after a failure (the same cause twice, or a review blocker left after the
 fixes) does the orchestrator raise one step: `--raise-effort` (the same model at its next effort, within `max_effort`), then
 `--grade` (the next grade). Every raise is visible: the notice states it and `reason` tags it `raised:`. A raise to S, or to

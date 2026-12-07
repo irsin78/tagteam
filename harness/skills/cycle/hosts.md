@@ -164,10 +164,10 @@ shows the `@agy` models as `Claude Opus 5.5 (High)` for the `ACTUAL_MODEL` check
    - Rule: the plan launches every implementation unit through `run.py`; the execution side edits only mission
      records (status.md) and makes no small fix itself.
    - The review brief asks the reviewer to compare the worker's `CHANGED` with `git diff`.
-   - Rule: the orchestrator's effort is fixed, so a review of the orchestrator's own change (mission records) passes
-     `--author-model <its Orchestrator id> --grade <the unit's difficulty>`; in a single-model session it passes
-     `--author-vendor google --grade <the unit's difficulty>` instead of the model and effort (the fixed effort would
-     set the grade). A worker's change is reviewed at the worker's own grade as before.
+   - Rule: as on every host (SKILL.md section 6), a review of the orchestrator's own change (mission records) passes
+     `--author-vendor google --grade <the unit's difficulty>`, never the model and effort (the effort is fixed and would
+     set the grade). With the built-in Orchestrator model `--author-model <its Orchestrator id> --grade <the unit's
+     difficulty>` is the same request. A worker's change is reviewed at the worker's own grade as before.
    - The role hook appends `{ts, cid, model}` to `<state folder>/agy-models.jsonl` whenever a conversation's model
      changes, so the user and the next orchestrator can see which model did what.
    - If this is not enough, the user can pick one model (for example `gemini-4-neon`) instead of the Orchestrator

@@ -483,7 +483,8 @@ reviewed together in one batch, a Tier 1 unit once, a Tier 2 unit twice (review,
 - Fill in `Verification commands` in `## Project policy` with the exact commands and what counts as passing. Workers run
   the commands named in their brief.
 - A reviewer must be another maker at the author's grade. Ask the router (section 5) with `--author-vendor` (the author's
-  maker) and `--grade`. If it exits 3, report the review as incomplete rather than reviewing with the author's maker. A
+  maker) and `--grade`. For a change the orchestrator made itself, `--grade` is that change's difficulty (the grade a worker
+  would have been routed at), not the grade of the orchestrator's own model and effort. If it exits 3, report the review as incomplete rather than reviewing with the author's maker. A
   Claude author is never reviewed by Claude, also not by a Claude model that agy serves (`@agy`, section 5).
 - **Read-only review.** The router adds `--read-only` only to a `run.py` launch, and the launcher passes it to the
   vendor CLI (limits: section 7). A native review session (a Claude or Codex subagent or session) gets no such setting from

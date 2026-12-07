@@ -143,7 +143,9 @@ Reviewers use a model of a different maker than the author at the author's grade
 available, report "no independent review - incomplete" and do not mark the unit done.
 
 Grades follow difficulty and rise only on failure. Route every unit at the grade its difficulty calls for (a review: the
-author's grade) and never raise a grade or an effort ahead of time, however important the change looks. Raise one step
+author's grade; a review of the orchestrator's own change: that change's difficulty, the grade a worker would have been
+routed at, passed as `--author-vendor` with `--grade`, never the orchestrator's own model and effort) and never raise a
+grade or an effort ahead of time, however important the change looks. Raise one step
 (a higher effort of the same model with `--raise-effort`, or the next grade with `--grade`) only after a run at that
 grade failed: a worker failed twice on
 the same cause, or a review blocker was not fixed by the worker's fixes. Tell the user about every raise, with the reason;

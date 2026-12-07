@@ -131,7 +131,9 @@ latest message, not in edits to earlier context.
 
 ## 6. Verification and cross-vendor review (AGENTS.md section 4)
 
-- Every unit gets a review by another vendor at the author's grade (router `--role review` with that grade; never a higher one up front);
+- Every unit gets a review by another maker at the author's grade (router `--role review` with that grade; never a higher one up front).
+  The orchestrator's own change (a direct fix, mission records) is reviewed at that change's difficulty, the grade a worker
+  would have been routed at: pass `--author-vendor <the maker of your model> --grade <grade>`, not your own model and effort, on every host;
   the tier sets when and how deep: Tier 1 when the unit returns, Tier 2 twice (review,
   fixes, second review) before anything builds on it, Tier 0 batched at a cut point.
 - Cut points: before the next unit builds on a result, and before merging a branch. At
@@ -141,8 +143,7 @@ latest message, not in edits to earlier context.
   the spec; not whole trees or logs.
 - On an agy host the comparison of section 5 may have been made by a weaker model: add to every review brief,
   Tier 0 batches included, "compare the worker's CHANGED with `git diff`". The review starts from the author's grade, as
-  on every host; a review of the agy orchestrator's own change is routed at the unit's difficulty, not its fixed
-  effort (hosts.md, agy notes 2).
+  on every host (the agy orchestrator's own change: hosts.md, agy notes 2).
 - A review run that ends `hooks_not_run` means no role record appeared, so the role guard may not have run. Use its
   findings only if the run completed, `result.json` has `"git_check": "ok"` (not `partial`, `unavailable` or
   `skipped`), and the report shows no `wrote_files`, `git_head_moved` or control-plane diagnostic; then record the
