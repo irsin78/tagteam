@@ -910,6 +910,35 @@ class AgyHostTest(RouteBase):
                                     "--orchestrator-effort", effort)
                 self.assertEqual((code, out), (2, ""))
 
+    def test_an_orchestrator_author_is_reviewed_at_the_units_difficulty(self):
+        # its effort is fixed, so its compare_as pair says nothing about the unit: --grade is the base, never a raise
+        code, r = self.review("--author-model", self.NEON, "--grade", "B")
+        self.assertEqual((code, r["grade"], r["vendor"], r["ask_user"]), (0, "A", "openai", False))
+        self.assertIn("agy_review_floor_A", r["reason"])  # A only because of the agy floor
+        self.assertIn("author_vendor_excluded:google", r["reason"])
+        self.assertFalse([x for x in r["reason"] if x.startswith("raised:")], r["reason"])
+        self.assertNotIn("Grade raised", r["notice"])
+        code, r = self.review("--author-model", self.ORCH, "--grade", "S")
+        self.assertEqual((code, r["grade"], r["ask_user"]), (0, "S", False))
+        self.assertFalse([x for x in r["reason"] if x.startswith("raised:")], r["reason"])
+        self.assertNotIn("Grade raised", r["notice"])
+        # a matching --author-vendor is accepted; nothing is inferred from the pair of a real worker
+        self.assertEqual(self.review("--author-model", self.NEON, "--author-vendor", "google", "--grade", "B")[0], 0)
+        code, r = self.review("--author-model", "gemini-4-neon", "--author-effort", "high")
+        self.assertEqual((code, r["grade"]), (0, "S"))
+
+    def test_an_orchestrator_author_needs_a_grade_and_takes_no_effort(self):
+        self.assertEqual(self.review("--author-model", self.NEON)[0], 2)
+        err = io.StringIO()
+        with mock.patch.dict(os.environ, {"TAGTEAM_CONFIG_DIR": self.cfg, "TAGTEAM_STATE_DIR": self.state}), \
+                contextlib.redirect_stderr(err):
+            code = route.main(["--role", "review", "--host", "agy", "--author-model", self.NEON])
+        self.assertEqual(code, 2)
+        self.assertIn("--grade", err.getvalue())
+        for extra in (("--author-effort", "high", "--grade", "B"), ("--author-vendor", "openai", "--grade", "B")):
+            with self.subTest(extra):
+                self.assertEqual(self.review("--author-model", self.NEON, *extra)[0], 2)
+
     def test_a_bad_compare_as_is_a_config_error(self):
         for compare_as in ("nope:high", "gemini-4-argon:xhigh", "gemini-4-argon", None):
             with self.subTest(compare_as):

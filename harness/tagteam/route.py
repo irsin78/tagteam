@@ -6,7 +6,8 @@ Options: `route.py --help`. Launch kinds (session, subagent, run) and what each 
 
 Grades and selection order come from the installed models.json and an optional compatible project override (never a higher grade,
 a higher effort, xhigh or max by itself). A review needs the author's grade (--grade, or --author-model with --author-effort,
-whose cell grade is then the base); on --host agy it is at least A. Raises are explicit: --grade above the role's grade (a
+whose cell grade is then the base; an "orchestrators" id as --author-model takes --grade, the unit's difficulty, as the base);
+on --host agy it is at least A. Raises are explicit: --grade above the role's grade (a
 review: the author's) or --raise-effort; each is stated in the notice and tagged raised: in the reason, and ask_user is true
 only when a raise reaches S or xhigh/max. When a vendor has no qualifying cell the route goes to another vendor at the same
 grade, else fails.
@@ -932,7 +933,18 @@ def main(argv=None):
         author, grade = args.author_vendor, args.grade
         if args.author_effort and not args.author_model:
             raise ConfigError("--author-effort needs --author-model")
-        if args.author_model:
+        orch_author = (models.get("orchestrators") or {}).get(args.author_model) if args.author_model else None
+        if orch_author is not None:
+            # an orchestrator id (agy's built-in model) has a fixed effort and no cell grade of its own
+            if args.author_effort:
+                raise ConfigError("orchestrator %s takes no effort: drop --author-effort" % args.author_model)
+            if not grade:
+                raise ConfigError("--author-model %s (an orchestrator) needs --grade: the unit's difficulty; an "
+                                  "orchestrator has no cell grade of its own" % args.author_model)
+            if author and author != orch_author.get("vendor"):
+                raise ConfigError("--author-vendor %s does not match --author-model %s" % (author, args.author_model))
+            author = orch_author.get("vendor")
+        elif args.author_model:
             if args.author_model not in models["models"]:
                 raise ConfigError("unknown model: %s" % args.author_model)
             amodel = models["models"][args.author_model]
@@ -942,7 +954,7 @@ def main(argv=None):
             if args.author_effort and args.author_effort not in amodel["grades"]:
                 raise ConfigError("%s has no effort %s" % (args.author_model, args.author_effort))
         router = Router(read_model_override(cdir, models), local, read_exhausted(exhausted_path()), installed=models)
-        base = None
+        base = grade if orch_author is not None else None  # the unit's difficulty: no raise
         if args.author_model and args.author_effort:
             # the author's own cell grade; a cell below every grade is reviewed at D (the lowest)
             base = router.cell_grade(args.author_model, args.author_effort) or "D"
