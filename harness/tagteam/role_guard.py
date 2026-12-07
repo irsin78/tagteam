@@ -490,7 +490,8 @@ def on_pre_tool(payload, host, worker=None, why=None):
     if worker:
         hit = control_plane_path(edit_paths(tool, tool_input, host), payload)
         if hit:
-            block("workers may not edit the control plane (%s)" % hit)
+            block("workers may not edit the control plane (%s); do not work around this with a shell write, "
+                  "report NEEDS_INPUT instead" % hit)
 
 
 def custom_agents(payload):
@@ -532,8 +533,9 @@ def plain_windows_path(path):
     \\?\UNC\srv\share\x -> \\srv\share\x. Any other path comes back unchanged. relpath takes the prefixed
     and the plain spelling of one folder for two drives, and realpath keeps a prefix it was given.
     The prefix also hides a name that ends in a dot or a space, which Windows would drop from a plain path
-    (\\?\D:\repo\AGENTS.md. is a different file); after stripping, such a path is judged as AGENTS.md. That
-    is a wider judgment by design: nobody names files like that in normal work."""
+    (\\?\D:\repo\AGENTS.md. is a different file); after stripping, such a path is judged as AGENTS.md, like a
+    plain AGENTS.md. (win_name in control_plane_path). That is a wider judgment by design: nobody names files like
+    that in normal work."""
     p = path.replace("/", "\\")
     if p[:4] in ("\\\\?\\", "\\\\.\\"):
         rest = p[4:]
@@ -575,31 +577,99 @@ def control_plane_path(paths, payload):
 
     Every path and every root is compared in both spellings (spellings()): a project opened through a link
     (macOS /var -> /private/var) has a git top and a payload cwd that name one folder differently. Any pair
-    that lands in the control plane counts, so this only ever finds more than a plain comparison."""
+    that lands in the control plane counts, with one exemption: a worker whose git top is its own linked worktree at
+    <INSTALL_ROOT>/.claude/worktrees/<name> (where Claude Code puts an `isolation: "worktree"` subagent) would find
+    every file of its tree under the install root's `.claude/`. For a spelling of an edit path inside that own top
+    the comparison with INSTALL_ROOT is skipped; the comparison with the top still blocks the worktree's own control
+    plane, and every other spelling (a link into the main checkout's `.claude/`), the rest of `.claude/worktrees/` and
+    another worker's worktree are still judged against INSTALL_ROOT (own_worktree_top). "Own" follows the cwd the
+    host puts in the payload, which a worker does not control (it controls tool_input). On Windows each component is
+    compared as Win32 would create it (win_name): `AGENTS.md.` and `.claude ` are the control plane too."""
     if not paths:
         return None
     cwd = payload.get("cwd") or os.getcwd()
     try:
         from common_memory import memory_path
-        memory = {os.path.normcase(form) for form in spellings(memory_path())}
+        memory = {win_path(os.path.normcase(form)) for form in spellings(memory_path())}
     except (ImportError, OSError, RuntimeError, ValueError):
         memory = set()
-    roots = spellings(state._git(cwd, "rev-parse", "--show-toplevel") or cwd) | spellings(INSTALL_ROOT)
+    git_top = state._git(cwd, "rev-parse", "--show-toplevel")
+    install = spellings(INSTALL_ROOT)
+    roots = spellings(git_top or cwd) | install
+    own = own_worktree_top(git_top, cwd, install)
     for path in paths:
         for full in spellings(path if os.path.isabs(path) else os.path.join(cwd, path)):
-            if os.path.normcase(full) in memory:
+            if win_path(os.path.normcase(full)) in memory:
                 return path
+            inside_own = any(inside(full, top) for top in own)
             for root in roots:
+                if inside_own and root in install:
+                    continue  # the worker's own worktree under <INSTALL_ROOT>/.claude/worktrees/: judged by its top
                 try:
                     rel = os.path.relpath(full, root)
                 except ValueError:  # another drive (Windows)
                     continue
-                parts = rel.replace("\\", "/").lower().split("/")
+                parts = [win_name(part) for part in rel.replace("\\", "/").lower().split("/")]
                 if parts[0] == ".." or parts[0] == ".":
                     continue
                 if parts[0] in CONTROL_DIRS or (len(parts) == 1 and parts[0] in CONTROL_FILES):
                     return path
     return None
+
+
+def win_name(part):
+    """A path component as Windows names it: trailing dots and spaces dropped (`AGENTS.md.` and `.claude ` are the file
+    and folder Win32 creates as `AGENTS.md` and `.claude`). `.`, `..` and a name of dots and spaces only stay as they are.
+    Other systems keep the name: there it is an ordinary, different file."""
+    if os.name != "nt" or part in (".", ".."):
+        return part
+    return part.rstrip(". ") or part
+
+
+def win_path(path):
+    """A whole path with win_name applied to every component after the drive or UNC share (Windows only); the head
+    (a drive such as `D:` or a UNC share) stays as it is. Other systems get the path back unchanged."""
+    if os.name != "nt":
+        return path
+    drive, tail = ntpath.splitdrive(path)
+    return drive + "\\".join(win_name(part) if part else part for part in tail.split("\\"))
+
+
+def inside(path, root):
+    """True when path is root or lies below it (relpath on normcase forms, never a string prefix)."""
+    try:
+        rel = os.path.relpath(os.path.normcase(path), os.path.normcase(root))
+    except ValueError:  # another drive (Windows)
+        return False
+    return rel != ".." and not rel.startswith(".." + os.sep) and not os.path.isabs(rel)
+
+
+def own_worktree_top(git_top, cwd, install):
+    """The spellings of the payload cwd's git top when it is a linked worktree of the install root's repository at
+    exactly <INSTALL_ROOT>/.claude/worktrees/<one name>; else an empty set (no exemption)."""
+    if not git_top:
+        return set()
+    tops = spellings(git_top)
+    placed = False
+    for top in tops:
+        for root in install:
+            try:
+                rel = os.path.relpath(os.path.normcase(top), os.path.normcase(root))
+            except ValueError:
+                continue
+            parts = [win_name(part) for part in rel.replace("\\", "/").split("/")]
+            if (len(parts) == 3 and [p.lower() for p in parts[:2]] == [".claude", "worktrees"]
+                    and parts[2] not in ("", ".", "..")):
+                placed = True
+    if not placed:
+        return set()
+    # a linked worktree of the install root's own repository, not a folder or another repository put there
+    common, main_common = state._common_dir(cwd), state._common_dir(INSTALL_ROOT)
+    if not common or not main_common:
+        return set()
+    if not {os.path.normcase(f) for f in spellings(common)} & {os.path.normcase(f) for f in spellings(main_common)}:
+        return set()
+    return tops
 
 
 def on_subagent_start(payload, host):

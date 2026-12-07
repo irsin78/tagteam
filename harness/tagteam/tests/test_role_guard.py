@@ -290,7 +290,8 @@ class RoleGuardTest(GuardCase):
             "claude": {"tool_name": "Write", "tool_input": {"file_path": path, "content": "test"}},
             "codex": {"tool_name": "apply_patch", "tool_input": self.patch("*** Add File: " + path, "+test")},
         }
-        reason = f"tagteam: workers may not edit the control plane ({path})"
+        reason = (f"tagteam: workers may not edit the control plane ({path}); do not work around this with a shell write, "
+                  "report NEEDS_INPUT instead")
         for encoding in ("ascii", "cp949"):
             for host, fields in payloads.items():
                 with self.subTest(encoding=encoding, host=host):
@@ -1415,6 +1416,173 @@ class AgyGuardTest(GuardCase):
             for path in (os.path.join(wt, "src", "a.py"), os.path.join(wt, "sub", "AGENTS.md"), "AGENTS.md",
                          os.path.join(main, "src", "a.py")):  # sub/AGENTS.md is not the root file
                 self.assertIsNone(judge(path), path)
+
+    def claude_worktrees(self):
+        """main with linked worktrees where Claude Code puts `isolation: "worktree"` subagents: agent-a (the worker's own),
+        agent-b (another worker) and agent-a0 (a name that agent-a is a string prefix of)."""
+        main = os.path.join(self._tmp.name, "main")
+        os.makedirs(os.path.join(main, ".claude", "tagteam"))
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-C", main]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["commit", "-q", "--allow-empty", "-m", "i"], check=True)
+        trees = {}
+        for name in ("agent-a", "agent-b", "agent-a0"):
+            trees[name] = os.path.join(main, ".claude", "worktrees", name)
+            subprocess.run(git + ["worktree", "add", "-q", "-b", name, trees[name]], check=True)
+        os.makedirs(os.path.join(trees["agent-a"], "sub"))
+        return main, trees
+
+    def worktree_judge(self, cwd, host="agy"):
+        def judge(path):
+            if host == "agy":
+                p = role_guard.agy_internal(self.payload("pre_tool_edit_file", cwd=cwd))
+                p["tool_input"]["Path"] = path
+            else:
+                p = {"tool_name": "Write", "tool_input": {"file_path": path, "content": "x"}, "cwd": cwd}
+            try:
+                role_guard.on_pre_tool(p, host, worker=True)
+            except role_guard.Denied as d:
+                return str(d)
+            return None
+        return judge
+
+    def test_a_worker_in_its_own_claude_worktree_edits_its_files_but_no_control_plane(self):
+        main, trees = self.claude_worktrees()
+        wt = trees["agent-a"]
+        with mock.patch.object(role_guard, "INSTALL_ROOT", main):
+            for cwd in (wt, os.path.join(wt, "sub")):
+                for host in ("agy", "claude"):
+                    judge = self.worktree_judge(cwd, host)
+                    with self.subTest(cwd=cwd, host=host):
+                        # (a) a product file of the own worktree
+                        own = [os.path.join(wt, "src", "a.py"), os.path.join(wt, "sub", "AGENTS.md"),
+                               os.path.join(main, "src", "a.py")]  # main's product files stay allowed, as before
+                        own.append("src/a.py" if cwd == wt else "../src/a.py")
+                        if os.name == "nt":
+                            own += [os.path.join(wt, "src", "a.py").upper(), os.path.join(wt, "src", "a.py").replace("\\", "/"),
+                                    "\\\\?\\" + os.path.join(wt, "src", "a.py")]
+                        for path in own:
+                            self.assertIsNone(judge(path), path)
+                        blocked = [
+                            # (b) the worktree's own control plane
+                            os.path.join(wt, ".claude", "settings.json"), os.path.join(wt, ".agents", "hooks.json"),
+                            os.path.join(wt, "AGENTS.md"), os.path.join(wt, "CLAUDE.md"),
+                            # (c) the main checkout's control plane
+                            os.path.join(main, ".claude", "tagteam", "role_guard.py"), os.path.join(main, "AGENTS.md"),
+                            # (d) another worker's worktree, also one whose name the own name is a prefix of
+                            os.path.join(trees["agent-b"], "src", "a.py"), os.path.join(trees["agent-a0"], "src", "a.py"),
+                            # (e) .claude/worktrees itself: a new folder or file directly under it
+                            os.path.join(main, ".claude", "worktrees", "agent-new", "x.py"),
+                            os.path.join(main, ".claude", "worktrees", "x.txt"),
+                        ]
+                        if os.name == "nt":
+                            blocked.append(os.path.join(wt, "AGENTS.md:stream"))
+                        for path in blocked:
+                            with self.subTest(path=path):
+                                reason = judge(path) or ""
+                                self.assertIn("control plane", reason, path)
+                                self.assertIn("NEEDS_INPUT", reason, path)
+
+    def test_trailing_dots_and_spaces_name_the_control_plane_on_windows_only(self):
+        # (i) Win32 drops a trailing dot or space when it creates the file: AGENTS.md. becomes AGENTS.md (missing files)
+        main, trees = self.claude_worktrees()
+        wt = trees["agent-a"]
+        names = []
+        for tail in (".", " ", ". "):
+            names += [(wt, ("AGENTS.md" + tail,)), (wt, ("CLAUDE.md" + tail,)), (wt, (".claude" + tail, "settings.json")),
+                      (main, ("AGENTS.md" + tail,))]
+        with mock.patch.object(role_guard, "INSTALL_ROOT", main):
+            for root, parts in names:
+                path = os.path.join(root, *parts)
+                for cwd in ((wt, main) if root == wt else (main,)):
+                    with self.subTest(path=path, cwd=cwd):
+                        self.assertFalse(os.path.exists(path))
+                        reason = self.worktree_judge(cwd)(path)
+                        if os.name == "nt":
+                            self.assertIn("control plane", reason or "", path)
+                        elif cwd == wt:
+                            self.assertIsNone(reason, path)  # an ordinary, different file name elsewhere
+        self.assertEqual(role_guard.win_name("."), ".")
+        self.assertEqual(role_guard.win_name(".."), "..")
+        self.assertEqual(role_guard.win_name("..."), "...")
+        # realpath may already drop the dot of a missing last component; the components are judged without it regardless
+        for part in ("AGENTS.md.", "AGENTS.md ", "AGENTS.md. ", ".claude."):
+            self.assertEqual(role_guard.win_name(part), part.rstrip(". ") if os.name == "nt" else part)
+
+    def test_trailing_dots_and_spaces_name_the_memory_file_on_windows_only(self):
+        # the PC common memory file and its folder do not exist yet: Win32 would create them from these spellings
+        folder = os.path.join(self._tmp.name, "home-missing")
+        memory = os.path.join(folder, "memory.md")
+        spelled = [os.path.join(folder, "memory.md" + tail) for tail in (".", " ", ". ")]
+        spelled += [os.path.join(folder + tail, "memory.md") for tail in (".", " ")]
+        import common_memory
+        with mock.patch.object(common_memory, "memory_path", lambda: memory):
+            judge = self.worktree_judge(self._tmp.name)
+            self.assertFalse(os.path.exists(folder))
+            self.assertIn("control plane", judge(memory) or "")
+            for path in spelled:
+                with self.subTest(path=path):
+                    reason = judge(path)
+                    if os.name == "nt":
+                        self.assertIn("control plane", reason or "", path)
+                    else:
+                        self.assertIsNone(reason, path)  # an ordinary, different name elsewhere
+        if os.name == "nt":
+            self.assertEqual(role_guard.win_path("D:\\a.\\b \\c"), "D:\\a\\b\\c")
+            self.assertEqual(role_guard.win_path("\\\\srv\\share.\\x."), "\\\\srv\\share.\\x")  # the share stays as written
+
+    @unittest.skipUnless(os.name == "nt", "extended-length paths exist on Windows only")
+    def test_extended_length_spellings_from_a_claude_worktree_worker_are_judged(self):
+        # (ii)
+        main, trees = self.claude_worktrees()
+        wt = trees["agent-a"]
+        with mock.patch.object(role_guard, "INSTALL_ROOT", main):
+            judge = self.worktree_judge(wt)
+            for path in (os.path.join(wt, "AGENTS.md"), os.path.join(main, ".claude", "tagteam", "role_guard.py"),
+                         os.path.join(trees["agent-b"], "src", "a.py"), os.path.join(wt, "AGENTS.md.")):
+                with self.subTest(path=path):
+                    self.assertIn("control plane", judge("\\\\?\\" + path) or "", path)
+            self.assertIsNone(judge("\\\\?\\" + os.path.join(wt, "src", "a.py")))
+
+    def test_own_worktree_follows_the_payload_cwd(self):
+        # (iii) the exemption is the worktree of the cwd the host reports: from agent-b, agent-a is another worker's tree
+        main, trees = self.claude_worktrees()
+        with mock.patch.object(role_guard, "INSTALL_ROOT", main):
+            judge = self.worktree_judge(trees["agent-b"])
+            self.assertIn("control plane", judge(os.path.join(trees["agent-a"], "src", "a.py")) or "")
+            self.assertIsNone(judge(os.path.join(trees["agent-b"], "src", "a.py")))
+
+    def test_a_worker_in_the_main_checkout_is_blocked_in_every_claude_worktree(self):
+        # (f) no worktree top: everything under .claude/worktrees/ is the main checkout's control plane, as before
+        main, trees = self.claude_worktrees()
+        with mock.patch.object(role_guard, "INSTALL_ROOT", main):
+            judge = self.worktree_judge(main)
+            for path in (os.path.join(trees["agent-a"], "src", "a.py"), os.path.join(trees["agent-b"], "x"),
+                         os.path.join(main, ".claude", "worktrees", "x.txt")):
+                self.assertIn("control plane", judge(path) or "", path)
+            self.assertIsNone(judge(os.path.join(main, "src", "a.py")))
+
+    def test_a_folder_under_claude_worktrees_that_is_not_a_linked_worktree_is_not_exempt(self):
+        main, _ = self.claude_worktrees()
+        other = os.path.join(main, ".claude", "worktrees", "own-repo")
+        os.makedirs(other)
+        subprocess.run(["git", "-C", other, "init", "-q"], check=True)  # its own repository: git reports it as a top
+        with mock.patch.object(role_guard, "INSTALL_ROOT", main):
+            self.assertIn("control plane", self.worktree_judge(other)(os.path.join(other, "a.py")) or "")
+
+    def test_a_link_in_the_own_claude_worktree_to_the_main_control_plane_is_blocked(self):
+        # (g) judged per spelling: the link's spelling is inside the own tree, its real path is main/.claude/tagteam
+        main, trees = self.claude_worktrees()
+        wt = trees["agent-a"]
+        link = os.path.join(wt, "plain-looking")
+        if not make_dir_link(link, os.path.join(main, ".claude", "tagteam")):
+            self.skipTest("this system cannot make a directory link or junction")
+        self.addCleanup(remove_dir_link, link)
+        with mock.patch.object(role_guard, "INSTALL_ROOT", main):
+            judge = self.worktree_judge(wt)
+            self.assertIn("control plane", judge(os.path.join(wt, "plain-looking", "role_guard.py")) or "")
+            self.assertIn("control plane", judge("plain-looking/x") or "")
+            self.assertIsNone(judge(os.path.join(wt, "src", "a.py")))
 
     def test_pre_tool_use_without_a_record_decides_and_records(self):
         # PreInvocation hook failed or never ran: the subagent's first sign is a PreToolUse with an empty input

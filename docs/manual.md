@@ -697,6 +697,15 @@ If a session was recorded with the wrong role (for example an orchestrator whose
 delete `sessions/<id>.json` in the state folder and restart that session; otherwise the role is fixed. On agy, delete the
 record and start a new conversation (section 1.3).
 
+A worker's edit of the control plane is judged against two trees, its own git top and the install root, so a worker in a
+linked worktree cannot edit the main checkout's control plane either. On Windows a name with a trailing dot or space
+(`AGENTS.md.`) counts as the name Win32 creates (`AGENTS.md`). One exemption: a subagent that Claude Code runs with
+`isolation: "worktree"` works in `<project>/.claude/worktrees/<name>/`, inside the main checkout's `.claude/`. When that
+folder is a linked worktree of the project's own repository (the same git common dir) and is the worktree of the cwd the
+host reports in the hook payload (the worker does not set that field), only the worktree's own control plane counts for a
+path in it. The rest of `.claude/worktrees/`, another worker's worktree there and a link from the worktree into the main
+`.claude/` stay blocked. The refusal tells the worker to report `NEEDS_INPUT` rather than write through a shell.
+
 ## 7. The launcher
 
 Runs one worker through another vendor's CLI.
