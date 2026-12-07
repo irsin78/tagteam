@@ -163,8 +163,7 @@ shows the `@agy` models as `Claude Opus 5.5 (High)` for the `ACTUAL_MODEL` check
    update] The harness therefore adds:
    - Rule: the plan launches every implementation unit through `run.py`; the execution side edits only mission
      records (status.md) and makes no small fix itself.
-   - The review brief asks the reviewer to compare the worker's `CHANGED` with `git diff`, and the router raises
-     every review on `--host agy` to at least grade A.
+   - The review brief asks the reviewer to compare the worker's `CHANGED` with `git diff`.
    - Rule: the orchestrator's effort is fixed, so a review of the orchestrator's own change (mission records) passes
      `--author-model <its Orchestrator id> --grade <the unit's difficulty>`; in a single-model session it passes
      `--author-vendor google --grade <the unit's difficulty>` instead of the model and effort (the fixed effort would
@@ -174,7 +173,7 @@ shows the `@agy` models as `Claude Opus 5.5 (High)` for the `ACTUAL_MODEL` check
    - If this is not enough, the user can pick one model (for example `gemini-4-neon`) instead of the Orchestrator
      model; it is an alternative, not the default, and has its own weekly limit. The orchestrator then passes the real
      model and effort to the router (`--orchestrator-model gemini-4-neon --orchestrator-effort <effort>`) instead of
-     the Orchestrator id. `agy_review_floor_A` and the "no direct fixes by the execution side" rule remain active across
+     the Orchestrator id. The "no direct fixes by the execution side" rule remains active across
      all `--host agy` sessions because even a single-model selection such as `gemini-4-neon-high` can hand execution to
      a separate model under agy's plan/execute flow.
 3. `run_command` hands a command to the background after about ten seconds, and `WaitMsBeforeAsync` does not lengthen

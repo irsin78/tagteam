@@ -140,9 +140,9 @@ latest message, not in edits to earlier context.
 - Give the reviewer: the acceptance question, the changed hunks, needed interfaces and
   the spec; not whole trees or logs.
 - On an agy host the comparison of section 5 may have been made by a weaker model: add to every review brief,
-  Tier 0 batches included, "compare the worker's CHANGED with `git diff`". The router raises the review to at
-  least grade A on `--host agy`. A review of the agy orchestrator's own change is routed at the unit's difficulty,
-  not its fixed effort (hosts.md, agy notes 2).
+  Tier 0 batches included, "compare the worker's CHANGED with `git diff`". The review starts from the author's grade, as
+  on every host; a review of the agy orchestrator's own change is routed at the unit's difficulty, not its fixed
+  effort (hosts.md, agy notes 2).
 - A review run that ends `hooks_not_run` means no role record appeared, so the role guard may not have run. Use its
   findings only if the run completed, `result.json` has `"git_check": "ok"` (not `partial`, `unavailable` or
   `skipped`), and the report shows no `wrote_files`, `git_head_moved` or control-plane diagnostic; then record the

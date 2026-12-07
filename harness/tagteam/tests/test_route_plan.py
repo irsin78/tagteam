@@ -12,6 +12,7 @@ import route  # noqa: E402
 from test_route import RouteBase  # noqa: E402
 
 CARBON = "gemini-4-carbon"
+ARGON = "gemini-4-argon"
 CARBON_IDS = ["gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high"]
 PRO_IDS = ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
            "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high",
@@ -31,6 +32,7 @@ EXH = {"since": "2020-01-01T00:00:00Z", "evidence": "x", "source": "manual"}
 # haiku high / sonnet low / terra low / flash low to sonnet medium / terra medium / hydrogen low (C excludes the bottom models
 # and claude's and openai's low); no cell uses xhigh or max. Then (G2) the agent definitions were set to the new picks
 # (designer fable low, claude reader sonnet medium, codex reader terra medium): those cells launch the definition as a subagent.
+# Then the agy review floor A was removed: the agy review cells at grade B are routed at B like on the other hosts.
 FROZEN_PRO_LIST = """
 claude-desktop/design/-/-/- claude-fable-5-2:low:session
 claude-desktop/design/-/-/cap claude-fable-5-2:low:run
@@ -174,20 +176,20 @@ agy/review/claude/-/- gpt-6.2-sol:medium:run
 agy/review/claude/-/cap gpt-6.2-sol:medium:run
 agy/review/claude/S/- gpt-6.2-astra:medium:run
 agy/review/claude/S/cap gpt-6.2-astra:medium:run
-agy/review/claude/B/- gpt-6.2-sol:medium:run
-agy/review/claude/B/cap gpt-6.2-sol:medium:run
+agy/review/claude/B/- gemini-4-hydrogen:medium:run
+agy/review/claude/B/cap gemini-4-hydrogen:medium:run
 agy/review/openai/-/- claude-fable-5-2:low:run
 agy/review/openai/-/cap claude-fable-5-2:low:run
 agy/review/openai/S/- claude-fable-5-2:medium:run
 agy/review/openai/S/cap claude-fable-5-2:medium:run
-agy/review/openai/B/- claude-fable-5-2:low:run
-agy/review/openai/B/cap claude-fable-5-2:low:run
+agy/review/openai/B/- gemini-4-hydrogen:medium:run
+agy/review/openai/B/cap gemini-4-hydrogen:medium:run
 agy/review/google/-/- gpt-6.2-sol:medium:run
 agy/review/google/-/cap gpt-6.2-sol:medium:run
 agy/review/google/S/- gpt-6.2-astra:medium:run
 agy/review/google/S/cap gpt-6.2-astra:medium:run
-agy/review/google/B/- gpt-6.2-sol:medium:run
-agy/review/google/B/cap gpt-6.2-sol:medium:run
+agy/review/google/B/- gpt-6.2-sol:low:run
+agy/review/google/B/cap gpt-6.2-sol:low:run
 agy/read/-/-/- gemini-4-hydrogen:low:run
 agy/read/-/-/cap gemini-4-hydrogen:low:run
 agy/read/-/S/- gpt-6.2-astra:medium:run
@@ -262,14 +264,12 @@ agy/review/claude/-/- exit3
 agy/review/claude/-/cap exit3
 agy/review/claude/S/- exit3
 agy/review/claude/S/cap exit3
-agy/review/claude/B/- exit3
-agy/review/claude/B/cap exit3
 agy/review/google/-/- claude-fable-5-2:low:run
 agy/review/google/-/cap claude-fable-5-2:low:run
 agy/review/google/S/- claude-fable-5-2:medium:run
 agy/review/google/S/cap claude-fable-5-2:medium:run
-agy/review/google/B/- claude-fable-5-2:low:run
-agy/review/google/B/cap claude-fable-5-2:low:run
+agy/review/google/B/- claude-opus-5-5:medium:run
+agy/review/google/B/cap claude-opus-5-5:medium:run
 agy/read/-/S/- claude-fable-5-2:medium:run
 agy/read/-/S/cap claude-fable-5-2:medium:run
 agy/translate/-/S/- claude-fable-5-2:medium:run
@@ -295,14 +295,10 @@ agy/review/claude/-/- gemini-4-carbon:medium:run
 agy/review/claude/-/cap gemini-4-carbon:medium:run
 agy/review/claude/S/- gemini-4-carbon:medium:run
 agy/review/claude/S/cap gemini-4-carbon:medium:run
-agy/review/claude/B/- gemini-4-carbon:medium:run
-agy/review/claude/B/cap gemini-4-carbon:medium:run
 agy/review/openai/-/- gemini-4-carbon:medium:run
 agy/review/openai/-/cap gemini-4-carbon:medium:run
 agy/review/openai/S/- gemini-4-carbon:medium:run
 agy/review/openai/S/cap gemini-4-carbon:medium:run
-agy/review/openai/B/- gemini-4-carbon:medium:run
-agy/review/openai/B/cap gemini-4-carbon:medium:run
 agy/read/-/S/- gemini-4-carbon:medium:run
 agy/read/-/S/cap gemini-4-carbon:medium:run
 agy/translate/-/S/- gemini-4-carbon:medium:run
@@ -328,14 +324,10 @@ agy/review/claude/-/- gemini-4-neon:medium:run
 agy/review/claude/-/cap gemini-4-neon:medium:run
 agy/review/claude/S/- gemini-4-neon:high:run
 agy/review/claude/S/cap gemini-4-neon:high:run
-agy/review/claude/B/- gemini-4-neon:medium:run
-agy/review/claude/B/cap gemini-4-neon:medium:run
 agy/review/openai/-/- gemini-4-neon:medium:run
 agy/review/openai/-/cap gemini-4-neon:medium:run
 agy/review/openai/S/- gemini-4-neon:high:run
 agy/review/openai/S/cap gemini-4-neon:high:run
-agy/review/openai/B/- gemini-4-neon:medium:run
-agy/review/openai/B/cap gemini-4-neon:medium:run
 agy/read/-/S/- gemini-4-neon:high:run
 agy/read/-/S/cap gemini-4-neon:high:run
 agy/translate/-/S/- gemini-4-neon:high:run
@@ -380,11 +372,13 @@ class PlanBase(RouteBase):
 
 
 class RegistryTest(PlanBase):
-    def test_only_carbon_is_gated_and_needs_pro(self):
+    def test_only_carbon_and_argon_are_gated_and_need_pro(self):
         with open(os.path.join(os.path.dirname(HERE), "models.json"), encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual({mid: m["min_plan"] for mid, m in data["models"].items() if "min_plan" in m}, {CARBON: "pro"})
+        self.assertEqual({mid: m["min_plan"] for mid, m in data["models"].items() if "min_plan" in m},
+                         {CARBON: "pro", ARGON: "pro"})
         self.assertEqual(route.min_plan(data["models"][CARBON]), "pro")
+        self.assertEqual(route.min_plan(data["models"][ARGON]), "pro")
         self.assertEqual(route.min_plan(data["models"]["gemini-4-hydrogen"]), "free")
         self.assertFalse(route.Router(data, {}, {}).ultra_ids("google"))  # no shipped model needs ultra
 
@@ -617,6 +611,28 @@ class CarbonOnProTest(PlanBase):
         for vendor in ("claude", "openai"):
             self.assertEqual(self.router({"plans": {vendor: "gold"}}).plan(vendor), "pro", vendor)
 
+    def test_argon_needs_the_pro_plan_like_carbon(self):
+        for named in ("free", "none"):
+            self.assertFalse(self.router({"plans": {"google": named}}).usable(ARGON, "high"), named)
+        self.assertFalse(self.router({}).usable(ARGON, "high"))  # no fresh list and no named plan: free
+        for named in ("pro", "ultra", "max"):
+            self.assertTrue(self.router({"plans": {"google": named}}).usable(ARGON, "high"), named)
+        # a fresh list with an Argon id reads as pro and offers Argon
+        r = self.router({"available": {"google": {"ids": FLASH_IDS + ["gemini-4-argon-high"], "checked": today()}}})
+        self.assertEqual(r.plan("google"), "pro")
+        self.assertTrue(r.usable(ARGON, "high"))
+        # a free plan never routes to Argon, a pro plan can (a pin of it is honoured)
+        for named, picked in (("free", False), ("pro", True)):
+            with self.subTest(named):
+                self.local({"plans": {"google": named}, "roles": {"implement": {"model": ARGON, "effort": "high"}}})
+                code, r = self.go("--role", "implement", "--json", "--host", "agy")
+                self.assertEqual(code, 0)
+                self.assertEqual(r["model"] == ARGON, picked, r)
+                if not picked:
+                    self.assertIn("plan_below:" + ARGON, r["reason"])
+        self.local({"plans": {"google": "free"}}, stamp=False)
+        self.assertNotIn(ARGON, self.picked(self.table(("agy", "codex"))))
+
     def test_a_role_pin_of_carbon_is_honoured_on_pro(self):
         self.local({"plans": {"google": "pro"}, "roles": {"design": {"model": CARBON, "effort": "high"}}})
         code, r = self.go("--role", "design", "--json", "--host", "agy")
@@ -625,8 +641,9 @@ class CarbonOnProTest(PlanBase):
 
 
 class TableUnchangedTest(PlanBase):
-    """Acceptance 4: the route table is the pre-change router's, cell for cell (FROZEN_*), wherever the plan is known to be
-    pro (fresh Pro-class list, with or without a named pro), or Carbon is offered (named max or pro, or a fresh list with Carbon
+    """Acceptance 4: the route table is the pre-change router's, cell for cell (FROZEN_*), except the agy review cells at grade
+    B, which since the removal of the agy review floor are routed at the author's grade (see the FROZEN_PRO_LIST comment),
+    wherever the plan is known to be pro (fresh Pro-class list, with or without a named pro), or Carbon is offered (named max or pro, or a fresh list with Carbon
     ids: inferred pro with the shipped registry, ultra only under the ultra fixture, see TableUltraCarbonTest)."""
 
     @staticmethod

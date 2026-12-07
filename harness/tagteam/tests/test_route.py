@@ -592,7 +592,7 @@ class RouteTest(RouteBase):
                 self.assertIs(m.get("fallback_only"), True, mid)
                 self.assertNotEqual(route.model_maker(m), m["vendor"], mid)
                 self.assertNotEqual(route.model_pool(m), m["vendor"], mid)
-        self.assertEqual({mid for mid, m in data["models"].items() if "min_plan" in m}, {"gemini-4-carbon"})  # the only gated model
+        self.assertEqual({mid for mid, m in data["models"].items() if "min_plan" in m}, {"gemini-4-carbon", "gemini-4-argon"})  # the gated models
         self.assertEqual(data["models"]["gemini-4-carbon"]["min_plan"], "pro")  # agy 1.5.20 offers Carbon on the Pro plan
         for v, cfg in data["vendors"].items():
             self.assertTrue({"cli", "host", "model_arg", "cooldown_minutes"} <= set(cfg), v)
@@ -776,7 +776,7 @@ class LaunchTest(RouteBase):
 
 
 class AgyHostTest(RouteBase):
-    """agy as the orchestrator host (design m5 5.1, 5.2 and the review grade floor)."""
+    """agy as the orchestrator host (design m5 5.1, 5.2; a review is routed at the author's grade as on every host)."""
     # agy 1.5.20 lists three built-in Orchestrator ids: Argon, Neon and Carbon
     ORCH = "gemini-pro-orchestrator-argon"
     NEON = "gemini-pro-orchestrator-neon"
@@ -792,87 +792,85 @@ class AgyHostTest(RouteBase):
         self.assertIn("--read-only", r["launch"]["command"])
         self.assertTrue(r["launch"]["escalate"])
 
-    def test_review_grade_floor_is_A_on_agy_only(self):
-        for grade in ("C", "B"):
-            with self.subTest(grade):
-                code, r = self.review("--author-vendor", "google", "--grade", grade)
-                self.assertEqual((code, r["grade"]), (0, "A"))
-                self.assertIn("agy_review_floor_A", r["reason"])
-                self.assertIn("review grade raised from %s to A" % grade, r["notice"])
-                self.assertIn("host=agy", r["notice"])
-        for grade in ("A", "S"):
-            with self.subTest(grade):
-                code, r = self.review("--author-vendor", "google", "--grade", grade)
-                self.assertEqual((code, r["grade"]), (0, grade))
-                self.assertNotIn("agy_review_floor_A", r["reason"])
-                self.assertNotIn("raised", r["notice"])
-        for host in ("claude-desktop", "claude", "codex"):
+    def assertNoFloor(self, r):
+        """No agy-specific grade rule: the removed review floor left no reason and no notice behind."""
+        self.assertFalse([x for x in r["reason"] if "floor" in x], r["reason"])
+        self.assertNotIn("review grade raised", r["notice"])
+        self.assertNotIn("floor", r["notice"])
+
+    def test_a_review_on_agy_is_routed_at_the_authors_grade(self):
+        for grade in ("D", "C", "B", "A", "S"):
+            for host in ("agy", "claude-desktop", "claude", "codex"):
+                with self.subTest(grade=grade, host=host):
+                    code, r = self.review("--author-vendor", "google", "--grade", grade, host=host)
+                    self.assertEqual((code, r["grade"]), (0, grade))
+                    self.assertNoFloor(r)
+                    self.assertNotIn("raised", r["notice"])
+
+    def test_a_grade_taken_from_the_authors_model_is_kept_on_agy(self):
+        code, r = self.review("--author-model", "gemini-3.8-flash", "--author-effort", "low")  # below every grade: D
+        self.assertEqual((code, r["grade"], r["vendor"]), (0, "D", "openai"))
+        self.assertNoFloor(r)
+
+    def test_a_review_grade_pin_or_task_grade_below_a_yields_to_the_authors_grade_on_agy_as_elsewhere(self):
+        # a review always carries the author's grade, and that grade replaces a roles.review.grade pin and a task grade
+        # (Router.spec); on agy nothing lifts either of them to A any more
+        self.local({"roles": {"review": {"grade": "C"}}})
+        for host in ("agy", "claude"):
+            for grade in ("C", "B"):
+                with self.subTest(host=host, pin="C", author=grade):
+                    code, r = self.review("--author-vendor", "claude", "--grade", grade, host=host)
+                    self.assertEqual((code, r["grade"]), (0, grade))
+                    self.assertNoFloor(r)
+        self.local({"tasks": {"r": {"about": "x", "base": "review", "grade": "C"}}})
+        for host in ("agy", "claude"):
+            with self.subTest(host=host, task="C", author="C"):  # the task's grade C is honoured when it is the author's
+                code, r = self.go("--task", "r", "--json", "--host", host, "--author-vendor", "claude", "--grade", "C")
+                self.assertEqual((code, r["grade"], r["task_applied"]), (0, "C", True))
+                self.assertNoFloor(r)
+            with self.subTest(host=host, task="C", author="B"):  # another author's grade wins: the task falls back
+                code, r = self.go("--task", "r", "--json", "--host", host, "--author-vendor", "claude", "--grade", "B")
+                self.assertEqual((code, r["grade"], r["task_applied"]), (0, "B", False))
+                self.assertIn("task_fallback:unavailable:task", r["reason"])
+                self.assertNoFloor(r)
+
+    def test_a_pinned_reviewer_below_the_authors_grade_is_kept_as_on_other_hosts(self):
+        self.local({"roles": {"review": {"model": "gpt-6.1-terra", "effort": "low"}}})  # grade none
+        for host in ("agy", "claude"):
             with self.subTest(host):
-                code, r = self.review("--author-vendor", "google", "--grade", "B", host=host)
-                self.assertEqual((code, r["grade"]), (0, "B"))
-                self.assertNotIn("agy_review_floor_A", r["reason"])
-                self.assertNotIn("raised", r["notice"])
+                r = self.assertPick(self.review("--author-vendor", "google", "--grade", "C", host=host), "gpt-6.1-terra", "low")
+                self.assertEqual(r["grade"], "C")
+                self.assertIn("user_override", r["reason"])
+                self.assertIn("override_grade_mismatch", r["reason"])
+                self.assertNoFloor(r)
+        self.local({"roles": {"review": {"model": "gpt-6.1-terra", "effort": "medium"}}})  # grade C
+        r = self.assertPick(self.review("--author-vendor", "google", "--grade", "C"), "gpt-6.1-terra", "medium")
+        self.assertEqual(r["reason"], ["user_override"])
 
-    def test_floor_also_applies_to_a_grade_taken_from_the_authors_model(self):
-        code, r = self.review("--author-model", "gemini-3.8-flash", "--author-effort", "low")  # grade C
-        self.assertEqual((code, r["grade"], r["vendor"]), (0, "A", "openai"))
-        self.assertIn("agy_review_floor_A", r["reason"])
-
-    def test_floor_raises_a_pinned_review_grade_and_a_review_task(self):
-        self.local({"roles": {"review": {"grade": "C"}}, "tasks": {"r": {"about": "x", "base": "review"}}})
-        code, r = self.go("--task", "r", "--json", "--host", "agy", "--author-vendor", "claude", "--grade", "C")
-        self.assertEqual((code, r["grade"], r["task_applied"]), (0, "A", True))
-        self.assertIn("agy_review_floor_A", r["reason"])
-
-    def test_a_pinned_reviewer_below_the_floor_is_substituted(self):
-        self.local({"roles": {"review": {"model": "gpt-6.1-terra", "effort": "low"}}})  # grade C
-        code, r = self.review("--author-vendor", "google", "--grade", "C")
-        self.assertEqual((code, r["grade"]), (0, "A"))
-        self.assertNotEqual((r["model"], r["effort"]), ("gpt-6.1-terra", "low"))
-        self.assertIn("override_below_floor", r["reason"])
-        self.assertNotIn("user_override", r["reason"])
-        self.assertIn("below the agy review floor A", r["notice"])
-        # a pin that reaches A is kept; off agy the pin below A is kept too (it matches the author's grade C)
-        self.local({"roles": {"review": {"model": "gpt-6.2-sol", "effort": "medium"}}})  # grade A
-        r = self.assertPick(self.review("--author-vendor", "google", "--grade", "C"), "gpt-6.2-sol", "medium")
-        self.assertIn("user_override", r["reason"])
-        self.local({"roles": {"review": {"model": "gpt-6.1-terra", "effort": "low"}}})
-        r = self.assertPick(self.review("--author-vendor", "google", "--grade", "C", host="claude"), "gpt-6.1-terra", "low")
-        self.assertIn("user_override", r["reason"])
-        # a pin without an effort takes its lowest effort at the raised grade, which is not below the floor
-        self.local({"roles": {"review": {"model": "gpt-6.2-sol"}}})
-        r = self.assertPick(self.review("--author-vendor", "google", "--grade", "C"), "gpt-6.2-sol", "medium")
-        self.assertEqual(r["grade"], "A")
-
-    def test_a_task_vendor_preference_survives_the_floor(self):
+    def test_a_task_vendor_preference_keeps_its_grade_on_agy(self):
         self.local({"tasks": {"r": {"about": "x", "base": "review", "vendor": "claude", "grade": "B"}}})
-        code, r = self.go("--task", "r", "--json", "--host", "agy", "--author-vendor", "google", "--grade", "B")
-        self.assertEqual((code, r["vendor"], r["grade"], r["task_applied"]), (0, "claude", "A", True))
-        self.assertIn("agy_review_floor_A", r["reason"])
-        self.assertFalse([x for x in r["reason"] if x.startswith("task_fallback")])
-        # off agy the same task keeps its grade B
-        r = self.go("--task", "r", "--json", "--host", "claude", "--author-vendor", "google", "--grade", "B")[1]
-        self.assertEqual((r["vendor"], r["grade"], r["task_applied"]), ("claude", "B", True))
-        # a task grade above the floor is still compared as written
-        self.local({"tasks": {"r": {"about": "x", "base": "review", "vendor": "claude", "grade": "S"}}})
-        r = self.go("--task", "r", "--json", "--host", "agy", "--author-vendor", "google", "--grade", "B")[1]
-        self.assertEqual((r["grade"], r["task_applied"]), ("A", False))  # the route grade A is not the task's S
+        for host in ("agy", "claude"):
+            with self.subTest(host):
+                code, r = self.go("--task", "r", "--json", "--host", host, "--author-vendor", "google", "--grade", "B")
+                self.assertEqual((code, r["vendor"], r["grade"], r["task_applied"]), (0, "claude", "B", True))
+                self.assertNoFloor(r)
+                self.assertFalse([x for x in r["reason"] if x.startswith("task_fallback")])
 
-    def test_a_task_model_below_the_floor_falls_back_with_the_floor_as_cause(self):
-        self.local({"tasks": {"r": {"about": "x", "base": "review", "model": "gpt-6.1-terra", "effort": "low"}}})
-        code, r = self.go("--task", "r", "--json", "--host", "agy", "--author-vendor", "google", "--grade", "B")
-        self.assertEqual((code, r["task_applied"], r["grade"]), (0, False, "A"))
-        self.assertIn("task_fallback:agy_review_floor_A", r["reason"])
+    def test_a_task_model_at_the_authors_grade_is_honoured_on_agy(self):
+        self.local({"tasks": {"r": {"about": "x", "base": "review", "model": "gpt-6.1-terra", "effort": "medium"}}})
+        code, r = self.go("--task", "r", "--json", "--host", "agy", "--author-vendor", "google", "--grade", "C")
+        self.assertEqual((code, r["task_applied"], r["grade"], r["model"]), (0, True, "C", "gpt-6.1-terra"))
+        self.assertNoFloor(r)
 
-    def test_incomplete_is_still_exit_3_under_the_floor(self):
+    def test_incomplete_is_still_exit_3_on_agy(self):
         self.local({"plans": {"openai": "none", "claude": "none"}})
         code, r = self.review("--author-vendor", "google", "--grade", "B")
         self.assertEqual((code, r["status"]), (3, "incomplete"))
 
-    def test_other_roles_do_not_get_a_floor(self):
+    def test_other_roles_keep_their_grade_on_agy(self):
         r = self.assertPick(self.go("--role", "read", "--json", "--host", "agy"), "gemini-4-hydrogen", "low", "run")
         self.assertEqual(r["grade"], "C")
-        self.assertNotIn("agy_review_floor_A", r["reason"])
+        self.assertNoFloor(r)
 
     def test_orchestrator_is_compared_as_argon_high(self):
         code, r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.ORCH)
@@ -913,8 +911,8 @@ class AgyHostTest(RouteBase):
     def test_an_orchestrator_author_is_reviewed_at_the_units_difficulty(self):
         # its effort is fixed, so its compare_as pair says nothing about the unit: --grade is the base, never a raise
         code, r = self.review("--author-model", self.NEON, "--grade", "B")
-        self.assertEqual((code, r["grade"], r["vendor"], r["ask_user"]), (0, "A", "openai", False))
-        self.assertIn("agy_review_floor_A", r["reason"])  # A only because of the agy floor
+        self.assertEqual((code, r["grade"], r["vendor"], r["ask_user"]), (0, "B", "openai", False))
+        self.assertNoFloor(r)
         self.assertIn("author_vendor_excluded:google", r["reason"])
         self.assertFalse([x for x in r["reason"] if x.startswith("raised:")], r["reason"])
         self.assertNotIn("Grade raised", r["notice"])

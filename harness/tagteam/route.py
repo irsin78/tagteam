@@ -6,9 +6,8 @@ Options: `route.py --help`. Launch kinds (session, subagent, run) and what each 
 
 Grades and selection order come from the installed models.json and an optional compatible project override (never a higher grade,
 a higher effort, xhigh or max by itself). A review needs the author's grade (--grade, or --author-model with --author-effort,
-whose cell grade is then the base; an "orchestrators" id as --author-model takes --grade, the unit's difficulty, as the base);
-on --host agy it is at least A. Raises are explicit: --grade above the role's grade (a
-review: the author's) or --raise-effort; each is stated in the notice and tagged raised: in the reason, and ask_user is true
+whose cell grade is then the base; an "orchestrators" id as --author-model takes --grade, the unit's difficulty, as the
+base), on every host alike. Raises are explicit: --grade above the role's grade (a review: the author's) or --raise-effort; each is stated in the notice and tagged raised: in the reason, and ask_user is true
 only when a raise reaches S or xhigh/max. When a vendor has no qualifying cell the route goes to another vendor at the same
 grade, else fails.
 An orchestrator in models.json "orchestrators" (agy's built-in model) is compared as its `compare_as` pair and takes no
@@ -670,7 +669,7 @@ class Router:
             return self._route(role, host, author, self.spec(role, grade, host=host), orch_model, orch_effort)
         spec = self.spec(role, grade, task, host)
         result, code = self._route(role, host, author, spec, orch_model, orch_effort)
-        if code == 0 and self.honors(task, result, self.review_floor(role, host)):
+        if code == 0 and self.honors(task, result):
             result.update({"task": task_name, "task_applied": True})
             if role in PINNED_ROLES and result["vendor"] != self.host_vendor(host):
                 # the task's cause, unless the base role's own route lands on the same vendor (then the base's cause holds,
@@ -690,12 +689,7 @@ class Router:
         return base, code
 
     @staticmethod
-    def review_floor(role, host):
-        """On agy a review is graded at least A: the agy executor may be a Flash-class model the orchestrator cannot see."""
-        return role == "review" and host == "agy"
-
-    @staticmethod
-    def honors(task, result, floor=False):
+    def honors(task, result):
         if task.get("model"):
             return result["model"] == task["model"]
         if task.get("vendor") and result["vendor"] != task["vendor"]:
@@ -703,8 +697,6 @@ class Router:
         if task.get("effort") and result["effort"] != task["effort"] and "effort_clamped" not in result["reason"]:
             return False
         want = task.get("grade")
-        if want and floor and GRADES[want] < GRADES["A"]:
-            want = "A"  # the task's grade, raised like the route's
         return not want or result["grade"] == want
 
     def task_cause(self, role, host, author, spec, task, cap, result):
@@ -725,8 +717,6 @@ class Router:
             effort = self.model_effort(mid, spec, grade)[0]
             if not self.usable(mid, effort):
                 return "unavailable:" + mid
-            if self.review_floor(role, host) and GRADES.get(self.cell_grade(mid, effort), -1) < GRADES["A"]:
-                return "agy_review_floor_A"
         else:
             hit = self.pick_grade(role, spec, vendor, grade, False, author)
             if hit is None:
@@ -739,11 +729,6 @@ class Router:
     def _route(self, role, host, author, spec, orch_model, orch_effort):
         grade = spec["grade"]
         reason, notes = [], []
-        floor = self.review_floor(role, host)
-        if floor and GRADES[grade] < GRADES["A"]:
-            reason.append("agy_review_floor_A")
-            notes.append("agy host: review grade raised from %s to A" % grade)
-            grade = spec["grade"] = "A"
         cap = (orch_model, orch_effort)
         choice = chooser = None  # chooser: what put the result off the host vendor (see Router.route)
         hv = self.host_vendor(host)
@@ -760,9 +745,6 @@ class Router:
                 reason.append("override_exhausted")
             elif role == "review" and model_maker(self.m["models"][um]) == author:
                 reason.append("override_same_vendor_as_author")
-            elif floor and GRADES.get(pinned, -1) < GRADES["A"]:  # a pinned effort can land below the floor
-                reason.append("override_below_floor")
-                notes.append("user-pinned reviewer is grade %s, below the agy review floor A, substituted" % (pinned or "none"))
             elif self.cli_missing(role, um, effort, host, cap):
                 reason.append("cli_missing:" + vendor)
             else:

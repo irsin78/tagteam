@@ -307,7 +307,7 @@
       "vendor": "google", "grades": {"low": "C", "medium": "B", "high": "B", "xhigh": "A"}, "label": "Gemini 4 Hydrogen"
     },
     "gemini-4-argon": {
-      "vendor": "google", "grades": {"low": "C", "medium": "B", "high": "B"}, "label": "Gemini 4 Argon"
+      "vendor": "google", "grades": {"low": "C", "medium": "B", "high": "B"}, "label": "Gemini 4 Argon", "min_plan": "pro"
     },
     "gemini-3.8-flash": {
       "vendor": "google", "grades": {"low": null, "medium": null, "high": null}, "label": "Gemini 3.8 Flash"

@@ -392,7 +392,7 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
    Argon as `gemini-4-argon:high`, and Carbon as `gemini-4-carbon:high`, an assumption, and says so in the notice. Your
    account must list the model (`agy models`); some accounts do not.
 3. Every worker is a `run.py` run (the router returns `run` for every role on agy), started by the orchestrator's shell
-   command. Which worker vendor does what is the router's decision as on any host. Reviews are at least grade A.
+   command. Which worker vendor does what is the router's decision as on any host. A review starts from the author's grade, as on any host.
 4. Expect approval prompts: the hook answers `ask` for shell commands that are neither refused nor covered by an allow rule, so
    agy's own permission rules decide. In interactive agy on Linux it asks several times per mission and
    "always allow" does not stop the questions [host: agy 1.5.12 Linux interactive, measured 2026-11-19 / re-test after an
@@ -409,7 +409,7 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
    mission roughly how many to expect.
 5. The Orchestrator model hands its plan to an execution model that can be a Flash-class model (for a long or complex mission: unconfirmed). The
    harness mitigates it with a rule (the execution side edits only mission records and launches every implementation unit
-   through `run.py`), a review that repeats the comparison of the worker's report with `git diff`, the review grade floor A,
+   through `run.py`), a review that repeats the comparison of the worker's report with `git diff`,
    and `<state folder>/agy-models.jsonl`, which shows the model of each conversation. If you need more, pick a single model
    such as `gemini-4-neon` instead of the Orchestrator model (an alternative, not the default; it has its own weekly limit).
    The orchestrator then gives the router that real model and effort (`--orchestrator-model gemini-4-neon
@@ -534,10 +534,8 @@ worker stronger or more expensive than the orchestrator is no reason to ask.
 Exit codes: 0 chosen; 2 usage or configuration error; 3 no independent reviewer (`status` is `incomplete`); 4 no usable
 model.
 
-**agy host.** `--host agy` returns `launch.kind` `run` for every role. A review there is raised to at least grade A when the
-author's grade is lower (`agy_review_floor_A` in `reason`, and the notice says "review grade raised from C to A"), because the
-execution half of agy's Orchestrator model may be a weaker model; a pinned reviewer or task preference below A is replaced
-(`override_below_floor`). `--orchestrator-model gemini-pro-orchestrator-neon` (or another built-in id: `-argon`, `gemini-pro-orchestrator`) names a model of the
+**agy host.** `--host agy` returns `launch.kind` `run` for every role. A review there starts from the author's grade, as on any
+host. `--orchestrator-model gemini-pro-orchestrator-neon` (or another built-in id: `-argon`, `gemini-pro-orchestrator`) names a model of the
 `orchestrators` block of `models.json`: the router compares it as that entry's `compare_as` model and effort, appends `Orchestrator compared as
 gemini-4-neon high (assumed, not measured).` (for Neon) to the notice, and takes no `--orchestrator-effort` (exit 2). `run.py` refuses
 that id (`not registered`): it can orchestrate, not be launched. On Claude hosts a missing `--orchestrator-effort` falls back
@@ -551,7 +549,7 @@ to `CLAUDE_EFFORT` for the native session cap; on other hosts it does not, since
 | `pool` | the quota the model draws on; default: the `vendor`. The key in `exhausted.json` |
 | `cli_id` | the name the vendor's CLI knows the model by; default: the id. `run.py` passes it, with the effort, through the vendor's `model_arg` |
 | `fallback_only` | `true`: the router never picks it in the normal way, only as a stand-in (below) |
-| `min_plan` | `free`, `pro` or `ultra` (default `free`): the lowest plan of the vendor that offers the model (section 5.2). `gemini-4-carbon` is `pro`: agy (1.5.20) lists it on the Google Pro plan, not on the free tier |
+| `min_plan` | `free`, `pro` or `ultra` (default `free`): the lowest plan of the vendor that offers the model (section 5.2). `gemini-4-carbon` and `gemini-4-argon` are `pro`: agy (1.5.20) lists them on the Google Pro plan, not on the free tier |
 
 agy has **two quotas**: one for Google's models and one for other companies' models. The two Claude models agy serves from another
 company are registered as `claude-opus-5-5@agy` and `claude-sonnet-5-5@agy` (`vendor` google, `maker` claude, `pool`
@@ -615,7 +613,7 @@ to the next vendor as before.
 
 `reason` lists what happened: `default`, `substituted:<from>→<to>` (a vendor, or the pool of a stand-in), `plan_free_last:<vendor>`,
 `author_vendor_excluded:<vendor>` (review only), `pin_other_vendor:<role>`, `exhausted_skip:<vendor>`, `cli_missing:<vendor>`, `native_model_cap`, `effort_clamped`,
-`user_override`, `agy_review_floor_A`, `override_below_floor`, `raised:grade:<from>-><to>`, `raised:effort:<from>-><to>`,
+`user_override`, `raised:grade:<from>-><to>`, `raised:effort:<from>-><to>`,
 `raise_effort_impossible`.
 
 ### 5.2 Per-machine settings: `models.local.json`
@@ -646,7 +644,7 @@ check. A model whose `min_plan` is above the vendor's plan is not usable, so a p
 the way to allow it; the reason then also has `plan_below:<model>`). Otherwise the router falls back to
 the normal choice and `reason` says why (`override_unusable`, `override_exhausted`, `override_same_vendor_as_author`,
 `cli_missing:<vendor>`). A `roles.<role>.effort` pin keeps limiting the candidates of that fallback. A pinned reviewer of
-another grade than the author's is allowed, with `override_grade_mismatch` in the notice (on `--host agy` not below grade A).
+another grade than the author's is allowed, with `override_grade_mismatch` in the notice.
 
 **Plan levels and inference.** `none` < `free` < `pro` < `ultra`. A model whose `min_plan` (default `free`) is above the vendor's
 plan is never a candidate, also not through a `roles` or `tasks` model pin; set `plans.<vendor>` to allow it. Claude and Codex are
@@ -655,7 +653,7 @@ fresh `available` list (from `agy models`): an id of a `min_plan: ultra` model m
 `pro`, otherwise (an empty list included) `free`. Pro-class is read from `models.json`: the built-in orchestrator ids
 (`orchestrators`) and every effort of a model that reaches grade B at some effort. With no fresh list (missing, or `checked` older
 than 3 days, in the future or unreadable) nothing can be inferred and google counts as `free`: models that need `pro` or `ultra`
-(Carbon, `pro`) drop out, and google moves last in the default order (on `--host agy` it stays first for `design`, `implement`
+(Carbon and Argon, `pro`) drop out, and google moves last in the default order (on `--host agy` it stays first for `design`, `implement`
 and `read`). The route's `reason` gets `plan_free_last:google` (not in that host-first case), with
 `plan_inferred_free:google` when it is the inference (also in the host-first case), and `available_stale:<vendor>` for a stale list. A list that is
 missing or stale still counts as offering everything to a vendor whose plan is named or is `pro`. The daily machine job keeps

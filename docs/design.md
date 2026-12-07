@@ -240,13 +240,12 @@ not, since a design may well need more than the orchestrator is.
 - Plans are an optional override, not an installer question: availability decides, and the router infers only what it can
   read. agy's list with the id of an `ultra` model means the Ultra plan, one with a Pro-class id (from `models.json`, not names in
   code) Pro, any other the free tier, so google goes last (not as the host vendor: see below). With no fresh list google is taken as free too: an unknown list must
-  not let a free account be routed to a model only a paid plan offers (Carbon needs Pro). Claude and Codex lists carry no such signal and are
+  not let a free account be routed to a model only a paid plan offers (Carbon and Argon need Pro). Claude and Codex lists carry no such signal and are
   never inferred (no plan named means Pro). A named plan always wins.
 - agy's built-in Orchestrator model has no effort and no grade of its own. The router compares it as a stated pair
   (`compare_as` in `orchestrators`, an assumption the notice repeats), and refuses an effort given with it.
-- On `--host agy` a review is raised to at least grade A: the execution half of that model may be weaker than the
-  planning half, and nothing else watches its comparison of reports with diffs. A pinned reviewer below A is
-  replaced, and a task preference is judged against the raised grade.
+- On `--host agy` a review starts from the author's grade, as on every host (an Orchestrator author: the unit's difficulty);
+  the router has no host-specific grade rule.
 - A vendor may set `max_effort` (an effort word) in `models.json`, and the router then drops that vendor's cells above it from
   the candidates. This limit controls subscription usage as reasoning effort increases. `openai` carries
   `"max_effort": "high"`. An effort explicitly set by the user for a role or task can exceed that limit.
@@ -295,7 +294,7 @@ Git repository. The manual covers the collector commands, scheduling and cache. 
 | agy: unconfirmed are whether "always allow" covers the same command with other arguments, how many approvals a mission needs, hook loading in an untrusted folder, and `ask` on `invoke_subagent`; interactive behaviour was observed once on Linux and once on Windows | commands ask for approval often enough that the user has to stay present; the rest may differ between machines | open; [hosts.md](../harness/skills/cycle/hosts.md#agy-notes) note 8 lists them |
 | agy: the hook judges only the edit tools known so far (`write_file`, `edit_file`), not a tool that deletes or renames a file if agy has one, and not shell writes; on a guard error the answer is `ask`, and a headless worker's edit then runs | a `run.py` worker on agy can still change `.claude/`, `.codex/`, `.agents/` and the instruction files through such a path; the control-plane check then ends the run `control_plane_changed` | open; the check and the review of the diff are the net |
 | The control-plane check sees only what `git status` lists plus the named machine-local files, compares a file over 16 MiB by size and time, and shares the checkout with every other writer (the orchestrator, another worker) | a change made and undone inside the run, or in an ignored file the lists do not name, is missed; another writer's edit can be blamed on the run | accepted; manual section 7 |
-| agy: the execution half of the Orchestrator model may be a weaker model than the planning half (a Flash-class model) | it does the orchestrator's checks and commits; a weak comparison of a report with the diff can pass a bad change | mitigated, not closed: a rule against direct fixes, the diff comparison repeated in the review, review grade at least A, `agy-models.jsonl` |
+| agy: the execution half of the Orchestrator model may be a weaker model than the planning half (a Flash-class model) | it does the orchestrator's checks and commits; a weak comparison of a report with the diff can pass a bad change | mitigated, not closed: a rule against direct fixes, the diff comparison repeated in the review (starting from the author's grade), `agy-models.jsonl` |
 | Git detection of commits is textual | a worker can evade the hook with indirection | accepted; review the diff |
 | The hook does not know the vendor of a reviewer | independence depends on the orchestrator using the router | accepted |
 | Codex: commits, branches, worktrees, `run.py` launches and test runs in the sandbox need the user's approval (`codex exec --approve-for-me` approves them automatically, which is not the user's approval); whether a finishing subagent starts an orchestrator turn is unconfirmed | more interaction than on Claude Code; the orchestrator waits for its subagents in the same turn | accepted; [hosts.md](../harness/skills/cycle/hosts.md#codex-notes) |
