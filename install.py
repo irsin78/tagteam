@@ -1983,7 +1983,9 @@ def handler_agy(target):
         proj, state = os.path.join(tmp, "proj"), os.path.join(tmp, "state")
         os.makedirs(proj)
         env = {k: v for k, v in os.environ.items() if k != "HARNESS_DELEGATE_RUN"}
-        env.update(TAGTEAM_STATE_DIR=state, PYTHONDONTWRITEBYTECODE="1")  # the guard imports state.py; leave no __pycache__
+        # the guard imports state.py; leave no __pycache__. An empty machine folder: this PC's common memory would be handed
+        # to the orchestrator's first model call, where the cases expect an empty answer.
+        env.update(TAGTEAM_STATE_DIR=state, TAGTEAM_HOME=os.path.join(tmp, "home"), PYTHONDONTWRITEBYTECODE="1")
 
         def case(name, event, payload, want, worker=False, raw=None):
             """want: 'ask', 'deny', {} (an empty object) or 'object' (any object)."""

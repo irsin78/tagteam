@@ -1053,6 +1053,21 @@ class InstallTests(unittest.TestCase):
         self.assertFalse((state / "sessions").exists(), "the handler cases must not write records into the real state folder")
         self.assertEqual(self.tree(self.dst), before)
 
+    def test_check_agy_passes_on_a_machine_with_common_memory(self):
+        """The guard hands the PC common memory to an orchestrator's first model call; the handler cases expect an
+        empty answer there, so they must not read this machine's memory."""
+        self.use_real_guard()
+        (self.src / "harness/tagteam/common_memory.py").write_text(
+            (REAL_GUARD.parent / "common_memory.py").read_text(encoding="utf-8"), encoding="utf-8")
+        self.run_install()
+        home = self.dst.parent / "machine-home"
+        home.mkdir()
+        (home / "memory.md").write_text("- answer in Korean\n", encoding="utf-8")
+        code, out, _ = self.agy_check(TAGTEAM_HOME=str(home), TAGTEAM_STATE_DIR=str(self.dst.parent / "real-state"))
+        self.assertEqual(code, 0, out)
+        self.assertIn("handler (agy): ok", out)
+        self.assertEqual((home / "memory.md").read_text(encoding="utf-8"), "- answer in Korean\n")
+
     def test_check_agy_handler_fails_when_the_guard_does_not_answer_in_json(self):
         self.src = build_source(self.src.parent / "src-allow", guard=ALLOW_ALL)
         self.run_install()
