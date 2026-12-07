@@ -79,7 +79,7 @@ computes.
 | Launcher | `harness/tagteam/run.py` | one worker through another vendor's CLI, model check, exhaustion detection, git check |
 | Collector | `harness/tagteam/models_collect.py` | CLI availability, shared CLI cache, project diagnostics |
 | Data | `harness/tagteam/models.json` | vendors, roles, models, grades, defaults, and an `orchestrators` block for a model that can only orchestrate (agy's built-in one): the router compares it as a stated model and effort, and the launcher never starts it |
-| Skills | `harness/skills/` | `cycle` (its `hosts.md` holds the per-host worker handling), `tagteam-update` (user-invoked); installed to `.claude/skills` and `.agents/skills` |
+| Skills | `harness/skills/` | `cycle` (its `hosts.md` holds the per-host worker handling), `tagteam-update` (run when the user asks); installed to `.claude/skills` and `.agents/skills` |
 | Worker definitions | `harness/claude/agents`, `harness/codex/agents` | fixed model and effort, limited tools |
 | Installer | `install.py` | install, update (merges only tagteam's Claude hooks, records the install source and version), check, repair Codex hooks, schedule (not installed) |
 ## 5. Enforcement

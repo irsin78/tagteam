@@ -1,7 +1,6 @@
 ---
 name: tagteam-update
 description: "Orchestrator procedure for updating a project's installed tagteam harness from its tagteam checkout - refuses while a worker runs, shows the new commits, moves the checkout by fast-forward only, runs install.py --update and --check, and commits the installer's output. Use it only when the user asks to update tagteam (or after a session-start line says an update is available and the user agrees). Do not use it in a worker, on your own initiative, or to change the harness by hand."
-disable-model-invocation: true
 ---
 
 # Update the installed tagteam harness
