@@ -412,8 +412,9 @@ def write_json(path, data):
     data = scrub(data)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp%d" % os.getpid()
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=1)
+    # non-ASCII text a person wrote stays readable; a lone surrogate (valid in JSON, not in UTF-8) is written as its escape
+    with open(tmp, "w", encoding="utf-8", errors="backslashreplace") as f:
+        json.dump(data, f, indent=1, ensure_ascii=False)
     os.replace(tmp, path)
 
 

@@ -467,6 +467,29 @@ class KeyAndScopeTest(CacheBase):
             mc.write_json(path, {"a": ["x " + KEY], KEY: 1})
         self.assertNotIn(KEY, read(path))
 
+    def test_non_ascii_text_is_written_as_itself_not_as_escapes(self):
+        # models.local.json carries descriptions a person wrote (tasks.<name>.about): the daily job must leave them readable
+        text = "caf\u00e9 \u00b7 r\u00e9sum\u00e9"
+        path = os.path.join(self.tmp, "local.json")
+        mc.write_json(path, {"tasks": {"t": {"about": text}}})
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        self.assertIn(text.encode("utf-8"), raw)
+        self.assertNotIn(b"\\u00", raw)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["tasks"]["t"]["about"], text)
+
+    def test_a_lone_surrogate_is_written_as_its_escape_and_reads_back(self):
+        # JSON may carry one (an escape in a file a person edited); UTF-8 cannot, and the write must not fail on it
+        text = "caf\u00e9 \ud800 x"
+        path = os.path.join(self.tmp, "local.json")
+        mc.write_json(path, {"about": text})
+        with open(path, "rb") as fh:
+            raw = fh.read()
+        self.assertIn(b"\\ud800", raw)
+        self.assertIn("caf\u00e9".encode("utf-8"), raw)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["about"], text)
+        self.assertEqual([n for n in os.listdir(self.tmp) if ".tmp" in n], [])
+
     def test_the_cli_name_comes_from_the_machine_not_from_a_project(self):
         self.models["vendors"]["openai"]["cli"] = "project-wrapper"  # what a project's models.json could say
         write(os.path.join(self.cfg, "models.json"), json.dumps(self.models))
