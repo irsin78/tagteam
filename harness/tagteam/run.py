@@ -301,6 +301,10 @@ def _under(path, dirs):
     return any(path == d or path.startswith(d + os.sep) for d in dirs)
 
 
+def _hash_stat_key(info):
+    return (info.st_mode, info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def hash_file(path, room, deadline=float("inf")):
     """Return (digest, bytes read). A budget marker or unreadable file makes the snapshot partial."""
     used = 0
@@ -322,6 +326,15 @@ def hash_file(path, room, deadline=float("inf")):
             return None, 0
         digest = hashlib.sha256()
         with open(path, "rb") as fh:
+            opened = os.fstat(fh.fileno())
+            if (not stat.S_ISREG(opened.st_mode)
+                    or (opened.st_size, opened.st_mtime_ns) != (info.st_size, info.st_mtime_ns)):
+                return "unreadable", used
+            # Windows may omit a file index and report different creation times
+            # through lstat and fstat. Check each API's full snapshot separately.
+            if (not _is_windows() or (info.st_ino and opened.st_ino)) and (
+                    opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino):
+                return "unreadable", used
             remaining = info.st_size
             while remaining:
                 if time.monotonic() >= deadline:
@@ -332,9 +345,8 @@ def hash_file(path, room, deadline=float("inf")):
                 digest.update(chunk)
                 used += len(chunk)
                 remaining -= len(chunk)
-            after = os.fstat(fh.fileno())
-            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
-                    info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns):
+            if (_hash_stat_key(os.fstat(fh.fileno())) != _hash_stat_key(opened)
+                    or _hash_stat_key(os.lstat(path)) != _hash_stat_key(info)):
                 return "unreadable", used
         return digest.hexdigest(), used
     except OSError:

@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -6,11 +7,13 @@ import shutil
 import subprocess
 import sys
 import re
+import stat
 import tempfile
 import threading
 import time
 import unittest
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from unittest import mock
 
 TESTS = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +44,48 @@ def last_result(test):
     paths = [os.path.join(d, "result.json") for d in test.run_dirs()]
     with open(max(paths, key=os.path.getmtime), encoding="utf-8") as fh:
         return json.load(fh)
+
+
+class FileHashTests(unittest.TestCase):
+    def setUp(self):
+        self.content = b"rewritten file"
+        self.path_info = SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o600, st_dev=1, st_ino=2,
+            st_size=len(self.content), st_mtime_ns=3, st_ctime_ns=4)
+        self.handle_info = SimpleNamespace(**vars(self.path_info))
+        self.handle_info.st_ctime_ns = 5
+
+    def hash_with_stats(self, *, path_after=None, handle_after=None):
+        with (mock.patch("builtins.open", mock.mock_open(read_data=self.content)),
+              mock.patch.object(run, "_is_windows", return_value=True),
+              mock.patch.object(run.os, "lstat", side_effect=[self.path_info, path_after or self.path_info]),
+              mock.patch.object(run.os, "fstat", side_effect=[self.handle_info, handle_after or self.handle_info])):
+            return run.hash_file("file", len(self.content))
+
+    def test_stable_windows_file_with_different_creation_times(self):
+        self.assertEqual(self.hash_with_stats(), (hashlib.sha256(self.content).hexdigest(), len(self.content)))
+
+    def test_stable_windows_file_with_missing_handle_inode(self):
+        self.handle_info.st_ino = 0
+        self.handle_info.st_ctime_ns = self.path_info.st_ctime_ns
+        self.assertEqual(self.hash_with_stats(), (hashlib.sha256(self.content).hexdigest(), len(self.content)))
+
+    def test_open_handle_with_different_inode_is_rejected_before_reading(self):
+        self.handle_info.st_ino += 1
+        self.handle_info.st_ctime_ns = self.path_info.st_ctime_ns
+        self.assertEqual(self.hash_with_stats(), ("unreadable", 0))
+
+    def test_path_replacement_with_same_size_and_mtime(self):
+        self.handle_info.st_ctime_ns = self.path_info.st_ctime_ns
+        replacement = SimpleNamespace(**vars(self.path_info))
+        replacement.st_ino += 1
+        self.assertEqual(self.hash_with_stats(path_after=replacement), ("unreadable", len(self.content)))
+
+    def test_handle_mutation_with_same_size_and_mtime(self):
+        self.handle_info.st_ctime_ns = self.path_info.st_ctime_ns
+        changed_handle = SimpleNamespace(**vars(self.handle_info))
+        changed_handle.st_ctime_ns += 1
+        self.assertEqual(self.hash_with_stats(handle_after=changed_handle), ("unreadable", len(self.content)))
 
 
 class RunTestBase(unittest.TestCase):
@@ -823,7 +868,9 @@ class GitCheckTests(GitRepoBase):
 
     def test_unreadable_submodule_marker_makes_the_check_partial(self):
         self.add_submodule(self.repo, "child")
-        self.write("child/.git", "gitdir: no-such-folder\n")
+        with open(os.path.join(self.repo, "child", ".git"), "r+b") as marker:
+            marker.write(b"gitdir: no-such-folder\n")
+            marker.truncate()
         self.git("config", "submodule.child.ignore", "all")
         code, out, _ = self.go("claude", cwd=self.repo)
         self.assertEqual(code, 0, out)
