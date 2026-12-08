@@ -1584,6 +1584,144 @@ class AgyGuardTest(GuardCase):
             self.assertIn("control plane", judge("plain-looking/x") or "")
             self.assertIsNone(judge(os.path.join(wt, "src", "a.py")))
 
+    def test_own_claude_worktree_works_when_install_root_is_a_symlink(self):
+        main, trees = self.claude_worktrees()
+        link = os.path.join(self._tmp.name, "link")
+        if not make_dir_link(link, main):
+            self.skipTest("this system cannot make a directory link or junction")
+        self.addCleanup(remove_dir_link, link)
+        plain = os.path.join(trees["agent-a"], "plain-looking")
+        if not make_dir_link(plain, os.path.join(main, ".claude", "tagteam")):
+            self.skipTest("this system cannot make a directory link or junction")
+        self.addCleanup(remove_dir_link, plain)
+        other_wt = os.path.join(trees["agent-a"], "other-wt")
+        if not make_dir_link(other_wt, trees["agent-b"]):
+            self.skipTest("this system cannot make a directory link or junction")
+        self.addCleanup(remove_dir_link, other_wt)
+        own_claude = os.path.join(trees["agent-a"], ".claude")
+        os.makedirs(own_claude, exist_ok=True)
+        own_cp = os.path.join(trees["agent-a"], "own-cp")
+        if not make_dir_link(own_cp, own_claude):
+            self.skipTest("this system cannot make a directory link or junction")
+        self.addCleanup(remove_dir_link, own_cp)
+        link_wt = os.path.join(link, ".claude", "worktrees", "agent-a")
+        with mock.patch.object(role_guard, "INSTALL_ROOT", link):
+            cwds = (
+                link_wt,
+                os.path.join(link_wt, "sub"),
+                trees["agent-a"],
+                os.path.join(trees["agent-a"], "sub"),
+            )
+            for cwd in cwds:
+                at_wt_root = cwd in (link_wt, trees["agent-a"])
+                for host in ("agy", "claude"):
+                    judge = self.worktree_judge(cwd, host)
+                    with self.subTest(cwd=cwd, host=host):
+                        own = [
+                            os.path.join(link_wt, "src", "a.py"),
+                            os.path.join(link_wt, "sub", "AGENTS.md"),
+                            "src/a.py" if at_wt_root else "../src/a.py",
+                            os.path.join(trees["agent-a"], "src", "a.py"),
+                        ]
+                        for path in own:
+                            self.assertIsNone(judge(path), path)
+                        blocked = [
+                            # own worktree control plane via both link and main
+                            os.path.join(link_wt, "AGENTS.md"),
+                            os.path.join(link_wt, "CLAUDE.md"),
+                            os.path.join(link_wt, ".claude", "settings.json"),
+                            os.path.join(trees["agent-a"], "AGENTS.md"),
+                            os.path.join(trees["agent-a"], "CLAUDE.md"),
+                            os.path.join(trees["agent-a"], ".claude", "settings.json"),
+                            # main checkout control plane via both link and main
+                            os.path.join(link, ".claude", "tagteam", "role_guard.py"),
+                            os.path.join(link, "AGENTS.md"),
+                            os.path.join(main, ".claude", "tagteam", "role_guard.py"),
+                            os.path.join(main, "AGENTS.md"),
+                            # other worker worktrees via both link and main
+                            os.path.join(link, ".claude", "worktrees", "agent-b", "src", "a.py"),
+                            os.path.join(link, ".claude", "worktrees", "agent-a0", "src", "a.py"),
+                            os.path.join(trees["agent-b"], "src", "a.py"),
+                            os.path.join(trees["agent-a0"], "src", "a.py"),
+                            # .claude/worktrees file directly under it
+                            os.path.join(link, ".claude", "worktrees", "x.txt"),
+                            os.path.join(main, ".claude", "worktrees", "x.txt"),
+                            # path traversal to main control plane
+                            "../../tagteam/role_guard.py" if at_wt_root else "../../../tagteam/role_guard.py",
+                            # symlink inside agent-a pointing to main control plane via both link and main
+                            os.path.join(link_wt, "plain-looking", "role_guard.py"),
+                            os.path.join(trees["agent-a"], "plain-looking", "role_guard.py"),
+                            # symlink inside agent-a pointing to another worker's tree via both link and main
+                            os.path.join(link_wt, "other-wt", "src", "a.py"),
+                            os.path.join(trees["agent-a"], "other-wt", "src", "a.py"),
+                            # symlink inside agent-a pointing to own worktree's control plane via both link and main
+                            os.path.join(link_wt, "own-cp", "settings.json"),
+                            os.path.join(trees["agent-a"], "own-cp", "settings.json"),
+                        ]
+                        for path in blocked:
+                            with self.subTest(path=path):
+                                reason = judge(path) or ""
+                                self.assertIn("control plane", reason, path)
+                                self.assertIn("NEEDS_INPUT", reason, path)
+
+            # If <link>/.claude/worktrees/agent-a does not resolve to git_top, it must not be exempted.
+            orig_realpath = os.path.realpath
+
+            def fake_realpath(p):
+                if os.path.normcase(os.path.normpath(p)) == os.path.normcase(os.path.normpath(link_wt)):
+                    return os.path.join(self._tmp.name, "elsewhere")
+                return orig_realpath(p)
+
+            with mock.patch.object(os.path, "realpath", side_effect=fake_realpath):
+                judge = self.worktree_judge(link_wt)
+                reason = judge(os.path.join(link_wt, "src", "a.py")) or ""
+                self.assertIn("control plane", reason)
+                self.assertIn("NEEDS_INPUT", reason)
+
+            # Resolution failures (OSError / ValueError) on link_wt fail closed in own_worktree_top.
+            for exc in (OSError("io"), ValueError("bad")):
+                def fail_link_wt(p, err=exc):
+                    if os.path.normcase(os.path.normpath(p)) == os.path.normcase(os.path.normpath(link_wt)):
+                        raise err
+                    return orig_realpath(p)
+
+                with mock.patch.object(os.path, "realpath", side_effect=fail_link_wt):
+                    judge = self.worktree_judge(link_wt)
+                    reason = judge(os.path.join(link_wt, "src", "a.py")) or ""
+                    self.assertIn("control plane", reason)
+                    self.assertIn("NEEDS_INPUT", reason)
+
+            # Resolution failures (OSError / ValueError) only on the edit target fail closed in control_plane_path.
+            target = os.path.join(link_wt, "src", "a.py")
+            for exc in (OSError("io"), ValueError("bad")):
+                def fail_target(p, err=exc):
+                    if os.path.normcase(os.path.normpath(p)) == os.path.normcase(os.path.normpath(target)):
+                        raise err
+                    return orig_realpath(p)
+
+                with mock.patch.object(os.path, "realpath", side_effect=fail_target):
+                    judge = self.worktree_judge(link_wt)
+                    reason = judge(target) or ""
+                    self.assertIn("control plane", reason)
+                    self.assertIn("NEEDS_INPUT", reason)
+
+            # Circular symlinks inside agent-a fail closed in control_plane_path.
+            if hasattr(os, "symlink"):
+                loop_a = os.path.join(trees["agent-a"], "loop_a")
+                loop_b = os.path.join(trees["agent-a"], "loop_b")
+                try:
+                    os.symlink(loop_b, loop_a)
+                    os.symlink(loop_a, loop_b)
+                except OSError:
+                    pass
+                else:
+                    self.addCleanup(remove_dir_link, loop_a)
+                    self.addCleanup(remove_dir_link, loop_b)
+                    judge = self.worktree_judge(link_wt)
+                    reason = judge(os.path.join(link_wt, "loop_a", "x.py")) or ""
+                    self.assertIn("control plane", reason)
+                    self.assertIn("NEEDS_INPUT", reason)
+
     def test_pre_tool_use_without_a_record_decides_and_records(self):
         # PreInvocation hook failed or never ran: the subagent's first sign is a PreToolUse with an empty input
         reason = self.assert_deny(self.agy("pre_tool_subagent_commit"), "git commit")

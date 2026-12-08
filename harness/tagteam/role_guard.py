@@ -595,13 +595,15 @@ def control_plane_path(paths, payload):
         memory = set()
     git_top = state._git(cwd, "rev-parse", "--show-toplevel")
     install = spellings(INSTALL_ROOT)
-    roots = spellings(git_top or cwd) | install
     own = own_worktree_top(git_top, cwd, install)
+    roots = spellings(git_top or cwd) | own | install
     for path in paths:
-        for full in spellings(path if os.path.isabs(path) else os.path.join(cwd, path)):
+        raw_full = path if os.path.isabs(path) else os.path.join(cwd, path)
+        resolvable = _target_resolvable(raw_full) if own else True
+        for full in spellings(raw_full):
             if win_path(os.path.normcase(full)) in memory:
                 return path
-            inside_own = any(inside(full, top) for top in own)
+            inside_own = resolvable and any(inside(full, top) for top in own)
             for root in roots:
                 if inside_own and root in install:
                     continue  # the worker's own worktree under <INSTALL_ROOT>/.claude/worktrees/: judged by its top
@@ -644,24 +646,70 @@ def inside(path, root):
     return rel != ".." and not rel.startswith(".." + os.sep) and not os.path.isabs(rel)
 
 
+def _target_resolvable(path):
+    """True when path (or its deepest existing ancestor) resolves cleanly without symlink loops or errors."""
+    p = without_streams(plain_windows_path(path)) if os.name == "nt" else path
+    norm = os.path.normpath(p)
+    try:
+        os.path.realpath(norm)
+        cur = norm
+        while True:
+            try:
+                os.lstat(cur)
+                break
+            except FileNotFoundError:
+                parent = os.path.dirname(cur)
+                if parent == cur:
+                    return False
+                cur = parent
+        os.stat(cur)
+        if not os.path.samefile(cur, os.path.realpath(cur)):
+            return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _same_real_dir(a, b):
+    """True when a and b refer to the same directory by both filesystem identity and case-preserving realpath."""
+    pa = plain_windows_path(a) if os.name == "nt" else a
+    pb = plain_windows_path(b) if os.name == "nt" else b
+    try:
+        real_a = os.path.realpath(pa)
+        real_b = os.path.realpath(pb)
+        if not (os.path.samefile(pa, pb) and os.path.samefile(real_a, real_b)):
+            return False
+    except (OSError, ValueError):
+        return False
+    norm_a = os.path.normpath(real_a)
+    norm_b = os.path.normpath(real_b)
+    if os.name == "nt":
+        da, ta = ntpath.splitdrive(norm_a)
+        db, tb = ntpath.splitdrive(norm_b)
+        return (da.lower(), ta) == (db.lower(), tb)
+    return norm_a == norm_b
+
+
 def own_worktree_top(git_top, cwd, install):
     """The spellings of the payload cwd's git top when it is a linked worktree of the install root's repository at
     exactly <INSTALL_ROOT>/.claude/worktrees/<one name>; else an empty set (no exemption)."""
     if not git_top:
         return set()
     tops = spellings(git_top)
-    placed = False
+    matched = set()
     for top in tops:
         for root in install:
             try:
                 rel = os.path.relpath(os.path.normcase(top), os.path.normcase(root))
             except ValueError:
                 continue
-            parts = [win_name(part) for part in rel.replace("\\", "/").split("/")]
+            rel_parts = rel.replace("\\", "/").split("/")
+            parts = [win_name(part) for part in rel_parts]
             if (len(parts) == 3 and [p.lower() for p in parts[:2]] == [".claude", "worktrees"]
                     and parts[2] not in ("", ".", "..")):
-                placed = True
-    if not placed:
+                raw_parts = tuple(os.path.normpath(top).replace("\\", "/").split("/")[-3:])
+                matched.add(raw_parts)
+    if not matched:
         return set()
     # a linked worktree of the install root's own repository, not a folder or another repository put there
     common, main_common = state._common_dir(cwd), state._common_dir(INSTALL_ROOT)
@@ -669,6 +717,11 @@ def own_worktree_top(git_top, cwd, install):
         return set()
     if not {os.path.normcase(f) for f in spellings(common)} & {os.path.normcase(f) for f in spellings(main_common)}:
         return set()
+    for root in install:
+        for rel_parts in matched:
+            cand = os.path.normpath(os.path.join(root, *rel_parts))
+            if _same_real_dir(cand, git_top):
+                tops |= spellings(cand)
     return tops
 
 
