@@ -1039,7 +1039,7 @@ VCS_SKILL_REL = Path("cycle/vcs.md")  # below each of SKILL_ROOTS
 VCS_PLACEHOLDER = re.compile(r"^\{\{vcs:([A-Za-z0-9_-]+)\}\}[ \t]*(?:\n|\Z)", re.M)  # a whole line of AGENTS.md.template
 SLOT_LINE = re.compile(r"<!-- slot: ([A-Za-z0-9_-]+) -->[ \t]*")  # a whole line of harness/vcs/<tool>/agents.md
 P4_IGNORE = ".p4ignore"
-P4_IGNORE_NOTE = "note: machine-local files are listed in .p4ignore; Perforce reads it only when P4IGNORE names it"
+P4_IGNORE_NOTE = "note: machine-local files are listed in .p4ignore; check that Perforce reads it with: p4 ignores -v"
 
 
 def p4_argv():

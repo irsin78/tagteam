@@ -53,6 +53,16 @@ procedure. Fill
 in the `## Project policy` section at the bottom of the installed `AGENTS.md` (verification commands, conventions, protected
 scope, push mode).
 
+The rules come in wording for one version control tool: `git`, `perforce` or `none`. The installer takes `--vcs`, else
+the tool recorded by an earlier install, else it detects one. Detection never contacts the Perforce server from a git
+work tree; a `P4CONFIG` file in the folder or above it makes it both, and the installer stops and asks for `--vcs` (only
+when it detects). Outside git the server is asked only when `p4` is installed, a `P4PORT` is set and no `P4CONFIG` file
+decided it. The wording goes into slots of `AGENTS.md` and into `cycle/vcs.md`; for Perforce the machine-local files are
+listed in `.p4ignore` (whether Perforce reads it without `P4IGNORE` set depends on the client and server version;
+`p4 ignores -v` shows the rules in effect, and `P4IGNORE` names the file when it is not read). The guard blocks a worker's `p4 submit`, `p4 shelve` and `p4 obliterate` whatever the tool. The Perforce commands in
+`vcs.md` and the detection through `p4` have not been verified against a real server
+([manual section 1](docs/manual.md#1-install-and-update)).
+
 Some CLIs need a step of their own before they can be the orchestrator: trusting the project's hooks (a CLI may skip new
 or changed hooks silently until you do) and, in a sandbox, permission for git writes and `run.py` launches
 ([manual section 3.3](docs/manual.md#33-codex-as-the-orchestrator),
@@ -75,6 +85,7 @@ lists once into `~/.tagteam/cache/` and refreshes each registered project's `ava
 | `AGENTS.md.template`, `CLAUDE.md.template` | `AGENTS.md`, `CLAUDE.md` | the instruction file and a one-line import of it |
 | `harness/claude/` | `.claude/` | hook settings, worker agent definitions |
 | `harness/skills/` | `.claude/skills/` | the `cycle` and `tagteam-update` procedures |
+| `harness/vcs/` | slots of `AGENTS.md`, `cycle/vcs.md` | version control wording for `git`, `perforce` and `none`; only one is installed |
 | `harness/codex/` | `.codex/` | hook settings, worker agent definitions |
 | `harness/agy/` | `.agents/hooks.json` | hook wiring for `agy`: only the `tagteam` key is written, per machine and git-ignored |
 | `harness/tagteam/` | `.claude/tagteam/` | `route.py`, `run.py`, `role_guard.py`, `models_collect.py`, `models.json` |

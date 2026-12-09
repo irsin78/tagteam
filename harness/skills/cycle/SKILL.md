@@ -7,6 +7,7 @@ description: "Orchestrator procedure for a multi-unit mission - mission folder, 
 
 Terms are defined only in AGENTS.md (section 6). The user's instructions override this skill.
 How to open, follow up, watch and stop workers on each host: [hosts.md](hosts.md) (same folder).
+Read `vcs.md` (same folder) at mission start; on isolation, return checks, commits or approvals it wins over this file.
 
 ## 0. Host check (mission start)
 
@@ -35,7 +36,7 @@ How to open, follow up, watch and stop workers on each host: [hosts.md](hosts.md
   `--orchestrator-model gemini-4-neon --orchestrator-effort <effort>`. Its commands may each ask the user for
   approval, so the user has to be present for the whole mission; say in one line roughly how many to expect
   (route, `run.py` launches, tests, commits; hosts.md, agy notes 8). On Windows and macOS interactive, `run.py` launches
-  and commits need `BypassSandbox: true` when the sandbox blocks `agy` or `.git`; whether every such call
+  and commits need `BypassSandbox: true` when the sandbox blocks them; whether every such call
   asks, how many a mission needs and the reach of "always allow" are unconfirmed. The execution side of that model may be a weaker
   model: follow hosts.md agy notes 2.
 - Record the host in status.md.
@@ -97,13 +98,7 @@ a worker's report, measured 2026-11-17 / re-test after a host update]
   - A run is kept in the state folder of its `--cwd` (else of the folder it was launched from), and
     `run.py --status` looks in the state folder of the folder it is called from: call it from the same
     repository (a linked worktree shares the main checkout's state folder; `run_dir` shows the place).
-- Writers that run at the same time share the main checkout when their files do not overlap
-  and their checks do not read each other's half-done files. Give a writer its own git
-  worktree and branch only when that is not so, when a read-only review runs alongside, or
-  when its work goes to its own branch (worktrees cost setup, submodule init and a merge).
-  A new worktree does not initialize git
-  submodules; if the unit edits a submodule, the brief tells the worker to run
-  `git submodule update --init <path>` first.
+- Writers that run at the same time: AGENTS.md section 3, item 4; the tool's details are in `vcs.md`.
 - Record each worker in status.md (Codex: its `task_name`, which a resumed turn needs).
 - Later units reuse the pool by a follow-up (`SendMessage`, Codex `followup_task`; hosts.md).
   This applies to sessions and subagents only. A `run` worker is one-shot: for a later unit,
@@ -125,7 +120,7 @@ Every brief (first prompt or follow-up message) contains:
 1. Goal: the unit and why, with a pointer to intent.md / spec.md / the design document.
 2. Output format: CHANGED / VERIFY / NOTES, or NEEDS_INPUT / REFUSED (AGENTS.md section 2).
    A design session reports the design document path instead of CHANGED.
-3. Tools and materials: files to read first, interfaces to keep, worktree path.
+3. Tools and materials: files to read first, interfaces to keep, work folder.
 4. Scope boundary: files the worker owns; everything else is read-only.
 5. Verification: exact commands to run before reporting.
 
@@ -134,8 +129,7 @@ latest message, not in edits to earlier context.
 
 ## 5. Handle a return
 
-- The report is a claim. Compare CHANGED with the actual diff (`git status`, `git diff`
-  in that worker's worktree; untracked files included) and VERIFY with what you can rerun
+- The report is a claim. Compare CHANGED with the actual diff (commands: `vcs.md`) and VERIFY with what you can rerun
   cheaply. [fix: Fable's change summaries omitted small edits / remove when reports match diffs across a mission without misses]
 - Unexpected files, control-plane edits or a moved HEAD: stop that unit and inspect history
   before any recovery. Never reset blindly or revert unrelated work.
@@ -161,8 +155,8 @@ latest message, not in edits to earlier context.
 - Give the reviewer: the acceptance question, the changed hunks, needed interfaces and
   the spec; not whole trees or logs.
 - On an agy host the comparison of section 5 may have been made by a weaker model: add to every review brief,
-  Tier 0 batches included, "compare the worker's CHANGED with `git diff`". The review starts from the author's grade, as
-  on every host (the agy orchestrator's own change: hosts.md, agy notes 2).
+  Tier 0 batches included, "compare the worker's CHANGED with the actual diff", naming the diff command of `vcs.md`.
+  The review starts from the author's grade, as on every host (the agy orchestrator's own change: hosts.md, agy notes 2).
 - A review run that ends `hooks_not_run` means no role record appeared, so the role guard may not have run. Use its
   findings only if the run completed, `result.json` has `"git_check": "ok"` (not `partial`, `unavailable` or
   `skipped`), and the report shows no `wrote_files`, `git_head_moved` or control-plane diagnostic; then record the
@@ -175,11 +169,8 @@ latest message, not in edits to earlier context.
 
 ## 7. Merge and commit
 
-- The orchestrator merges worktree branches and resolves conflicts.
-- Commit per verified unit or batch, staging explicit paths. Workers never commit. On Codex,
-  git writes need an escalation request (hosts.md Codex notes 9).
+- Commit per verified unit or batch, explicit paths only (merging and commands: `vcs.md`). Workers never commit.
 - Push according to Push mode in Project policy; report what was committed and pushed.
-- Remove a worktree only after its branch is merged and the user's data is safe.
 
 ## 8. NEEDS_INPUT, failure, exhaustion
 
@@ -203,7 +194,7 @@ reversible details yourself and continue. Waiting is not consent.
 ## 10. Resume after compaction or a new orchestrator session
 
 1. Re-read intent.md, spec.md, status.md and the latest design document.
-2. Compare status.md with `git log`, HEAD, open worktrees and branches, and with the
+2. Compare status.md with the version-control state (`vcs.md`) and with the
    workers the host lists (hosts.md). In a turn resumed with `codex exec resume`, `list_agents`
    shows no earlier subagents; use the recorded `task_name`s. [host: codex-cli 0.170.0 exec resume,
    measured 2026-11-19 / re-test after a Codex update] Interactive Codex: unconfirmed.

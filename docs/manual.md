@@ -25,7 +25,7 @@ are in the project you installed into. Commands are written `python3`; on Window
 
 ## 1. Install and update
 
-    python3 install.py <project dir> [--update] [--yes] [--source DIR]
+    python3 install.py <project dir> [--update] [--vcs git|perforce|none] [--yes] [--source DIR]
     python3 install.py <project dir> --check [--host claude|codex|agy] [--live]
     python3 install.py <project dir> --repair-hooks [--yes]
     python3 install.py <project dir> --schedule | --unschedule [--dry-run]
@@ -47,6 +47,19 @@ A plain run creates the project folder if needed, copies the files and prints on
 `kept`. `--update` runs the same copy (only the wording changes). The installer asks no questions. `--source DIR`
 installs from another copy of the repository.
 
+**Version control (`--vcs`).** The rules and the `cycle` skill come in wording for one of three tools: `git`, `perforce`
+or `none`. The order is: `--vcs`; else the tool recorded in `.claude/tagteam/install.json` (`"vcs"`); else detection.
+Only detection can stop the install. A git work tree never contacts the Perforce server: it is `git`, or both tools
+when a `P4CONFIG` file lies in the folder or above it, and then the installer stops and asks for `--vcs`. Outside git,
+a `P4CONFIG` file makes it `perforce`; without one, the server is asked only when `p4` is installed and a `P4PORT` is
+set, and its answer that the folder is inside the client root makes it `perforce` (a server that cannot answer stops
+the install the same way); anything else is `none`. The wording goes into
+two slots of `AGENTS.md` (section 3, item 4 and section 5) and into `cycle/vcs.md` in both skill folders; the other
+tools' wording is not installed. `--update --vcs <tool>` switches it. For `perforce` the machine-local files are listed in
+`.p4ignore` instead of `.gitignore`. The role guard blocks a worker's `p4 submit`, `p4 shelve` and `p4 obliterate` for
+every tool. The Perforce commands in `vcs.md` and the detection through `p4` have not been verified against a real
+server. `--check` warns when the recorded tool no longer matches the folder.
+
 | Source | Goes to | On update |
 |---|---|---|
 | `harness/claude/settings.json` | `.claude/settings.json` | tagteam's own hook handlers are replaced; your other hooks and keys stay; `subagentPromptCacheTtl` is set only when missing (a different value of yours is kept and reported) |
@@ -56,6 +69,7 @@ installs from another copy of the repository.
 | `harness/codex/hooks.json` | `.codex/hooks.json` | written once, then kept; the installer adds an ignore rule for it; a file git tracks is never written, untracked or backed up (section 1.2) |
 | `harness/codex/agents` | `.codex/agents` | overwritten |
 | `harness/agy/hooks.json` | `.agents/hooks.json` | only the `tagteam` key is written, with this machine's interpreter and the absolute guard path; rewritten on every install and `--update` (section 1.3) |
+| `harness/vcs/<tool>/` | the slots of `AGENTS.md`; `cycle/vcs.md` in `.claude/skills` and `.agents/skills` | overwritten, only the recorded tool's wording (`--vcs`, below) |
 | `AGENTS.md.template` | `AGENTS.md` | the part above the `## Project policy` heading is replaced; that heading and everything below it is kept (marker rule below) |
 | `CLAUDE.md.template` | `CLAUDE.md` | created, or the line `@AGENTS.md` is appended if missing |
 
@@ -95,7 +109,7 @@ Other things the installer does:
 | Available models | If a vendor with a plan other than `none` has no `available` list, runs `models_collect.py --write-available` once. The collector uses the machine-wide CLI cache and fetches stale or missing lists (section 8.3). A failure prints a warning and the install continues. |
 | Legacy benchmark file and skill | Once the new router is installed, an update removes the target project's `.claude/tagteam/bench.local.json` and reports cleanup failures. The existing machine-wide `cache/aa.json` is preserved. Update cleans up installed copies of the retired `model-update` skill that it can verify as tagteam-owned, and reports the paths of custom or unverified copies it preserves. |
 | install record | Writes `.claude/tagteam/install.json` (committed: the template's `commit`, exact `tag` or null, `describe`, `dirty`) and `.claude/tagteam/install.local.json` (git-ignored: `checkout`, the folder that holds `install.py`; relative to the project when the checkout lies inside it, else an absolute path with `/`). The remote URL is never recorded. A template that is not a git checkout records a null commit and a warning. Installing a different commit that is known not to descend from the recorded one, or from a checkout with uncommitted changes, prints a warning and continues; reinstalling the recorded commit does not. |
-| `.gitignore` | Adds `.claude/tagteam/models.local.json`, `.claude/tagteam/bench.local.json`, `.claude/tagteam/install.local.json`, `.codex/hooks.json`, `.agents/hooks.json` and `.tagteam/`. |
+| `.gitignore` | Adds `.claude/tagteam/models.local.json`, `.claude/tagteam/bench.local.json`, `.claude/tagteam/install.local.json`, `.codex/hooks.json`, `.agents/hooks.json` and `.tagteam/`. For `--vcs perforce` the same lines go to `.p4ignore` and no `.gitignore` is written. Whether Perforce reads `.p4ignore` without `P4IGNORE` set depends on the client and server version; `p4 ignores -v` shows the rules in effect, and `P4IGNORE` names the file when it is not read. |
 | Line endings | A file whose content differs from the new one only in `\r\n` versus `\n` (a clone with `core.autocrlf=true`) is reported `kept` and not rewritten, so `--update` makes no change that git shows. Only valid UTF-8 text without a NUL byte is compared this way; any other file is compared exactly. |
 | State folder | Moves records of an old `<git common dir>/tagteam/` into `.tagteam/` once (section 2). |
 | Weekly check | On by default. The line `Model list check: weekly\|off` in `## Project policy` of `AGENTS.md` decides (a missing line means `weekly`); install and `--update` apply it. `weekly` (the word predates the daily job) puts the project into the machine's check: it updates the collector copy in `~/.tagteam/bin/`, lists the project in `~/.tagteam/projects.json`, registers the machine's one daily task when it is missing or still weekly, and removes this project's own task from an older install. `off` takes the project out again (section 8.2). |

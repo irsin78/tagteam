@@ -10,6 +10,8 @@ the approval for steps 1 to 9; ask again only where a step says so. Commands use
 the main work tree of this project, `<host>` is `claude`, `codex` or `agy`. Every command is written to work in sh and in
 PowerShell: keep `'@{u}'` and each revision range in single quotes (PowerShell parses an unquoted `@{u}` before git runs). Codex and agy: the checkout is outside the workspace,
 so its git and `install.py` commands each need an escalation request or an approval (hosts.md in the skill `cycle`).
+Steps 3, 6, 7 and 8 name git commands for `<project>`; when `vcs.md` in the skill `cycle` is for another tool, use the
+commands it lists for this skill instead.
 
 ## Steps
 
