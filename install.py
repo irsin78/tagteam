@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """tagteam installer: install / update / check. Standard library only (Python 3.9+).
 
-    python install.py <target> [--update] [--source DIR] [--yes]
+    python install.py <target> [--update] [--vcs git|perforce|none] [--source DIR] [--yes]
     python install.py <target> --check [--host claude|codex|agy] [--live] [--source DIR]
     python install.py <target> --repair-hooks [--yes]      (preview unless --yes)
     python install.py <target> --schedule | --unschedule [--dry-run]
@@ -936,8 +936,9 @@ def record_template_problem(template):
     return None
 
 
-def plan_install_record(source, target):
+def plan_install_record(source, target, vcs=None):
     """{record path: bytes} for install.json and install.local.json, decided before anything is written (git is asked here).
+    install.json also holds the project's version control (`vcs`) when one is given.
     Warns on stderr when the template is not newer than the recorded one or has uncommitted changes, and leaves out
     install.local.json when git tracks it (or cannot say). Raises ClaudeSettingsError when a record path is a link (or in a
     linked folder), has several hard links or is not a regular file."""
@@ -963,7 +964,8 @@ def plan_install_record(source, target):
         where = source.relative_to(target).as_posix()
     except ValueError:
         where = source.as_posix()
-    plan = {RECORD_REL: dump_settings({"template": info}), RECORD_LOCAL_REL: dump_settings({"checkout": where})}
+    record = {"template": info, **({"vcs": vcs} if vcs else {})}
+    plan = {RECORD_REL: dump_settings(record), RECORD_LOCAL_REL: dump_settings({"checkout": where})}
     tracking = git_tracking(target, RECORD_LOCAL_REL)
     if tracking in ("tracked", "unknown"):  # a machine path in a tracked file would be committed: leave that file alone
         why = "is tracked by git" if tracking == "tracked" else "cannot be checked (git is missing, timed out or cannot read the index)"
@@ -1026,9 +1028,302 @@ def install_record_checks(target, source):
     return errors, warnings, notes
 
 
-def merge_agents_md(rep, src, target):
+# ---- the project's version control: git, perforce or none -----------------------------------------------------------
+# The tool decides two things: the AGENTS.md slots ({{vcs:<name>}} lines, filled from harness/vcs/<tool>/agents.md) and
+# the one vcs.md in the cycle skill folder (harness/vcs/<tool>/vcs.md). It is recorded in install.json ("vcs").
+
+VCS = ("git", "perforce", "none")
+P4_TIMEOUT = 5  # seconds per p4 call; detection makes at most two
+VCS_DIR = Path("harness/vcs")
+VCS_SKILL_REL = Path("cycle/vcs.md")  # below each of SKILL_ROOTS
+VCS_PLACEHOLDER = re.compile(r"^\{\{vcs:([A-Za-z0-9_-]+)\}\}[ \t]*(?:\n|\Z)", re.M)  # a whole line of AGENTS.md.template
+SLOT_LINE = re.compile(r"<!-- slot: ([A-Za-z0-9_-]+) -->[ \t]*")  # a whole line of harness/vcs/<tool>/agents.md
+P4_IGNORE = ".p4ignore"
+P4_IGNORE_NOTE = "note: machine-local files are listed in .p4ignore; Perforce reads it only when P4IGNORE names it"
+
+
+def p4_argv():
+    """p4 as an argv list, or None: TAGTEAM_CLI_P4 (a JSON list of strings, as TAGTEAM_CLI_<VENDOR>; [] means no p4) or
+    the PATH entry."""
+    override = os.environ.get("TAGTEAM_CLI_P4")
+    if override:
+        try:
+            argv = json.loads(override)
+        except ValueError:
+            argv = None
+        if isinstance(argv, list) and all(isinstance(x, str) for x in argv):
+            return argv or None  # [] is "no p4": never fall back to the PATH
+    found = shutil.which("p4")
+    return [found] if found else None
+
+
+def p4_says(argv, target, *args):
+    """(exit code, stdout, stderr) of one bounded p4 call in target; None when it timed out; exit code None when p4 cannot
+    be started."""
+    try:
+        p = run_bounded(list(argv) + list(args), None, None, P4_TIMEOUT, str(target))
+    except subprocess.TimeoutExpired:
+        return None
+    except OSError as exc:
+        return None, "", str(exc)
+    return p.returncode, p.stdout or "", p.stderr or ""
+
+
+def p4_fields(text):
+    """{name: value} from p4 output: `NAME=value (tail)` lines of `p4 set -q` and `... name value` lines of `p4 -ztag info`.
+    UNVERIFIED (design R1): the -ztag info format, the `*unknown*` client name and the tails `p4 set` may append
+    (` (set)`, ` (enviro)`, ` (config ...)`) are the design's assumptions, not checked against a real server; `p4 set -q`
+    was seen once on one machine printing plain `NAME=value` lines. Keep all parsing of p4 output here."""
+    fields = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("... "):
+            name, _, value = line[4:].partition(" ")
+            fields.setdefault(name, value.strip())
+        elif re.match(r"[A-Z][A-Z0-9_]*=", line):
+            name, _, value = line.partition("=")
+            fields.setdefault(name, re.sub(r"\s+\((?:set|enviro|config|registry)\b[^()]*\)$", "", value).strip())
+    return fields
+
+
+def p4config_file(target, name):
+    """Whether the P4CONFIG file `name` is in target or a folder above it. Only a plain file name counts: a path (absolute,
+    with a separator, . or ..) or a value p4 printed as bytes that are not UTF-8 is no local marker."""
+    if (not name or name in (".", "..") or "/" in name or "\\" in name or os.path.isabs(name) or "�" in name
+            or ":" in name):
+        return False
+    return any((d / name).is_file() for d in (target, *target.parents))
+
+
+def inside_folder(path, root):
+    """Whether path is root or below it (real paths, case as the file system compares it)."""
+    path, root = (os.path.normcase(os.path.realpath(p)) for p in (path, root))
+    try:
+        return os.path.commonpath([path, root]) == root
+    except ValueError:  # another drive, or one relative and one absolute
+        return False
+
+
+def detect_p4(target, ask_server=True):
+    """('yes' | 'no' | 'unknown', why) for "target is in a Perforce workspace". A P4CONFIG file in target or above it is
+    'yes' with no server call. Otherwise, without ask_server (a git work tree) the answer is 'no' and p4 cannot make it
+    'unknown': a P4PORT stored globally says nothing about this folder. With ask_server, the server is asked only when a
+    P4PORT is set: a user who only has p4 installed must not wait on a connection."""
+    argv = p4_argv()
+    values = {}
+    if argv:
+        said = p4_says(argv, target, "set", "-q")  # local settings only; no server
+        if said is None and ask_server:
+            return "unknown", f"p4 set -q gave no answer within {P4_TIMEOUT} s"
+        if said is not None and said[0] == 0:
+            values = p4_fields(said[1])
+    for name in ("P4CONFIG", "P4PORT"):  # set in the environment, even empty, it wins over p4 set
+        if name in os.environ:
+            values[name] = os.environ[name]
+    config = values.get("P4CONFIG")
+    if config and p4config_file(target, config):
+        return "yes", f"P4CONFIG file {config} found"
+    if not ask_server:
+        return "no", "no P4CONFIG file here; the Perforce server is not asked"
+    if not argv:
+        return "no", "p4 not found"
+    if not values.get("P4PORT"):
+        return "no", "P4PORT is not set"
+    said = p4_says(argv, target, "-ztag", "info")
+    if said is None:
+        return "unknown", f"p4 -ztag info gave no answer within {P4_TIMEOUT} s"
+    code, out, err = said
+    fields = p4_fields(out)
+    if code != 0 or "clientName" not in fields:
+        first = (err.strip().splitlines() or [f"p4 -ztag info exited {code}"])[0]
+        return "unknown", first[:200]
+    if fields["clientName"] == "*unknown*" or "clientRoot" not in fields:
+        return "no", "no Perforce client here"
+    root = fields["clientRoot"]
+    if not root or root == "null":
+        return "unknown", "the Perforce client has no root"
+    if "�" in root:  # p4 printed bytes that are not UTF-8 (read with replacement): not a path to decide on
+        return "unknown", "the Perforce client root is not readable as UTF-8"
+    if inside_folder(target, root):
+        return "yes", f"inside the root of client {fields['clientName']}"
+    return "no", f"outside the root of client {fields['clientName']}"
+
+
+def detect_git(target):
+    """Whether target is in a git work tree: git says so, or a .git is in target or a folder above it (git missing or
+    broken does not change the tool the project uses). GIT_DIR alone does not count."""
+    code, out, _ = git_says(target, "rev-parse", "--is-inside-work-tree")
+    if code == 0 and out == "true":
+        return True
+    return any(os.path.lexists(d / ".git") for d in (target, *target.parents))
+
+
+def detect_vcs(target):
+    """(state, why): state is git, perforce, none, both or unknown (p4 could not answer).
+    A git work tree never contacts the Perforce server and is never stopped by one: it is both only with a P4CONFIG file
+    in it or above it, else git. So a git clone inside a Perforce workspace that has no P4CONFIG file is git; pass --vcs
+    for another answer. Only outside git does a p4 that cannot answer give unknown."""
+    git = detect_git(target)
+    p4, why = detect_p4(target, ask_server=not git)
+    if git:
+        return ("both", why) if p4 == "yes" else ("git", "a git work tree")
+    if p4 == "unknown":
+        return "unknown", why
+    if p4 == "yes":
+        return "perforce", why
+    return "none", why
+
+
+def recorded_vcs(target):
+    """The vcs value of install.json when it is one of VCS, else None (no record, no field, a wrong value)."""
+    value, why = read_record(target, RECORD_REL, "vcs")
+    return value if not why and value in VCS else None
+
+
+def choose_vcs(target, requested, notes):
+    """The tool to install: --vcs, else the recorded one (nothing is detected, p4 is not called), else detection. Raises
+    ClaudeSettingsError when detection finds both tools or cannot tell; appends a note when --vcs changes the record."""
+    recorded = recorded_vcs(target)
+    if requested:
+        if recorded and recorded != requested:
+            notes.append(f"note: version control: was {recorded}, now {requested}")
+        return requested
+    if recorded:
+        return recorded
+    state, why = detect_vcs(target)
+    again = "re-run with --vcs git, --vcs perforce or --vcs none; nothing was written"
+    if state == "both":
+        raise ClaudeSettingsError(f"{target} is both a git work tree and a Perforce workspace; tagteam installs the rules of "
+                                  f"one tool: {again}")
+    if state == "unknown":
+        raise ClaudeSettingsError(f"cannot tell the project's version control ({why}); {again}")
+    return state
+
+
+def load_fragments(source, vcs):
+    """({slot name: text}, vcs.md bytes) of harness/vcs/<vcs>/. agents.md is read as text (a CRLF checkout reads as \n);
+    a line `<!-- slot: <name> -->` starts a slot that runs to the next one or the end; trailing blank lines are dropped.
+    Raises ClaudeSettingsError on a missing file, text before the first slot or a slot named twice."""
+    folder = source / VCS_DIR / vcs
+    fail = lambda why: ClaudeSettingsError(f"{(VCS_DIR / vcs).as_posix()}/{why} in the template; nothing was written")  # noqa: E731
+    for name in ("agents.md", "vcs.md"):
+        if not (folder / name).is_file():
+            raise fail(f"{name} is missing")
+    slots, name, body = {}, None, []
+
+    def close():
+        while body and not body[-1].strip():
+            body.pop()
+        slots[name] = "\n".join(body)
+
+    for line in (folder / "agents.md").read_text(encoding="utf-8").lstrip("﻿").split("\n"):
+        m = SLOT_LINE.fullmatch(line)
+        if m:
+            if name is not None:
+                close()
+            name, body = m.group(1), []
+            if name in slots:
+                raise fail(f"agents.md names the slot {name} twice")
+        elif name is not None:
+            body.append(line)
+        elif line.strip():
+            raise fail("agents.md has text before its first slot line")
+    if name is not None:
+        close()
+    return slots, (folder / "vcs.md").read_bytes()
+
+
+def render_agents(text, slots):
+    """AGENTS.md.template with each {{vcs:<name>}} line replaced by that slot's text and a newline. Raises
+    ClaudeSettingsError when the template uses a slot the fragment lacks, the fragment has a slot the template does not
+    use, or a {{vcs: is left afterwards."""
+    used = VCS_PLACEHOLDER.findall(text)
+    fail = lambda why: ClaudeSettingsError(f"AGENTS.md.template: {why}; nothing was written")  # noqa: E731
+    policy = text.find(POLICY_MARK)  # what is below it stays the project's on an update: a slot there is never filled
+    if policy >= 0 and "{{vcs:" in text[policy:]:
+        raise fail(f"a {{{{vcs: placeholder below {POLICY_MARK}")
+    missing = sorted(set(used) - set(slots))
+    if missing:
+        raise fail(f"the version-control fragment has no slot {', '.join(missing)}")
+    extra = sorted(set(slots) - set(used))
+    if extra:
+        raise fail(f"the version-control fragment has the slot {', '.join(extra)}, which the template does not use")
+    out = VCS_PLACEHOLDER.sub(lambda m: slots[m.group(1)] + "\n", text)
+    if "{{vcs:" in out:
+        raise fail("a {{vcs: placeholder is left after filling the slots (not on a line of its own?)")
+    return out
+
+
+def plan_vcs_files(source, vcs):
+    """(AGENTS.md text or None, vcs.md bytes or None), rendered before the first write. A template without harness/vcs/
+    and without placeholders (one from before version-control fragments) is installed as it is, with no vcs.md."""
+    template = source / "AGENTS.md.template"
+    text = template.read_text(encoding="utf-8") if template.is_file() else None
+    if not (source / VCS_DIR).exists() and not (text and "{{vcs:" in text):
+        return text, None
+    if text is None:
+        raise ClaudeSettingsError(f"AGENTS.md.template is missing although the template has {VCS_DIR.as_posix()}/; "
+                                  "nothing was written")
+    slots, skill = load_fragments(source, vcs)
+    return render_agents(text, slots), skill
+
+
+def put_vcs_skill(rep, target, roots, data):
+    """Write <root>/cycle/vcs.md (one file name for every tool: a switch overwrites it, nothing is left behind). The
+    first root gets put() (a copy that differs only in line endings is kept); every other root then gets exactly the
+    bytes the first one holds, so that the two skill folders stay byte-equal (skill_copy_errors)."""
+    if not roots:
+        return
+    first = Path(roots[0]) / VCS_SKILL_REL
+    put(rep, target, first, data)
+    held = (target / first).read_bytes()
+    for root in roots[1:]:
+        rel = Path(root) / VCS_SKILL_REL
+        dst = target / rel
+        if dst.is_file() and dst.read_bytes() == held:
+            rep.add("kept", rel)
+            continue
+        state = "updated" if dst.exists() else "created"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(held)
+        rep.add(state, rel)
+
+
+def vcs_checks(target):
+    """(errors, warnings, notes) about the version control: the record against this folder, and an unfilled slot in
+    AGENTS.md. Nothing is said when the record is missing or unusable (install_record_checks reports that)."""
+    errors, warnings, notes = [], [], []
+    agents = target / "AGENTS.md"
+    try:
+        if agents.is_file() and "{{vcs:" in agents.read_text(encoding="utf-8", errors="replace"):
+            errors.append(f"AGENTS.md has an unfilled {{{{vcs:...}}}} line; run install.py {target} --update")
+    except OSError:
+        pass
+    template, why = read_record(target, RECORD_REL, "template")
+    if why or record_template_problem(template):
+        return errors, warnings, notes
+    value, why = read_record(target, RECORD_REL, "vcs")
+    if why:
+        warnings.append(f"{RECORD_REL} has no vcs field; run install.py {target} --update")
+        return errors, warnings, notes
+    if value not in VCS:
+        warnings.append(f"{RECORD_REL} has an unknown vcs value {str(value)[:40]!r}; run install.py {target} --update")
+        return errors, warnings, notes
+    found, why = detect_vcs(target)
+    if found == "unknown":
+        notes.append(f"version control: recorded '{value}'; the environment could not be checked ({why})")
+    elif found == "both":
+        warnings.append(f"install.json records version control '{value}' but this folder looks like both git and Perforce; "
+                        f"if the project moved, run install.py {target} --update --vcs git or --vcs perforce")
+    elif found != value:
+        warnings.append(f"install.json records version control '{value}' but this folder looks like '{found}'; if the "
+                        f"project moved, run install.py {target} --update --vcs {found}")
+    return errors, warnings, notes
+
+
+def merge_agents_md(rep, src, target, text=None):
     rel = Path("AGENTS.md")
-    text = src.read_text(encoding="utf-8")
+    text = src.read_text(encoding="utf-8") if text is None else text
     dst = target / rel
     if dst.exists():
         old = dst.read_text(encoding="utf-8")
@@ -1065,9 +1360,9 @@ BENCH_REL = Path(".claude/tagteam/bench.local.json")
 SKILL_ROOTS = (".claude/skills", ".agents/skills")  # Claude Code reads the first, Codex the second
 
 
-def add_ignores(rep, root, want):
-    """Append the missing lines of `want` to root/.gitignore."""
-    gi = root / ".gitignore"
+def add_ignores(rep, root, want, name=".gitignore"):
+    """Append the missing lines of `want` to root/<name> (.gitignore, or .p4ignore in a Perforce project)."""
+    gi = root / name
     old = gi.read_text(encoding="utf-8") if gi.exists() else ""
     have = {ln.strip().rstrip("/") for ln in old.splitlines()}
     add = [w for w in want if w.rstrip("/") not in have]
@@ -1075,7 +1370,7 @@ def add_ignores(rep, root, want):
         return
     sep = "" if old.endswith("\n") or not old else "\n"
     data = (old + sep + "".join(w + "\n" for w in add)).encode("utf-8")
-    put(rep, root, Path(".gitignore"), data)
+    put(rep, root, Path(name), data)
 
 
 def state_checkout(target):
@@ -1087,11 +1382,16 @@ def state_checkout(target):
     return target
 
 
-def ensure_gitignore(rep, target):
+def ensure_gitignore(rep, target, vcs=None):
     """Machine-local files are ignored in the target. The state folder (.tagteam/) is ignored in the checkout
     that contains it, which is another one for a submodule or a linked worktree: the target's own .gitignore
     gets no .tagteam/ rule then, because nothing is created there. A rule that is listed but undone by a later
-    one (`!.agents/hooks.json`) does not count: git is asked, and the rule is added once more at the end."""
+    one (`!.agents/hooks.json`) does not count: git is asked, and the rule is added once more at the end.
+    A Perforce project gets the same lines in .p4ignore instead, and no .gitignore."""
+    if vcs == "perforce":
+        add_ignores(rep, target, LOCAL_IGNORES + (STATE_IGNORE,), P4_IGNORE)
+        rep.notes.append(P4_IGNORE_NOTE)
+        return
     root = state_checkout(target)
     if root == target:
         add_ignores(rep, target, LOCAL_IGNORES + (STATE_IGNORE,))
@@ -1262,11 +1562,13 @@ def install_codex_hooks(rep, hooks, target):
               "preview the fix with: python install.py %s --repair-hooks" % (err or f"{len(drift)} difference(s)", target))
 
 
-def install(target, source):
+def install(target, source, vcs=None):
     rep = Report()
     h = source / "harness"
     settings = plan_claude_settings(source, target)  # read, checked and merged before the first write
-    record = plan_install_record(source, target)
+    vcs = choose_vcs(target, vcs, rep.notes)  # detected (or taken from --vcs or the record) before the first write
+    record = plan_install_record(source, target, vcs)
+    agents_text, vcs_skill = plan_vcs_files(source, vcs)  # rendered before the first write: a broken fragment stops here
     copy_tree(rep, h / "claude" / "agents", target, ".claude/agents", "*.md")
     linked = agents_link_problem(target)
     if linked:  # checked before the first write: skills and hooks both live below .agents
@@ -1274,12 +1576,14 @@ def install(target, source):
     for skills_root in SKILL_ROOTS:
         if not (linked and skills_root.startswith(".agents/")):
             copy_tree(rep, h / "skills", target, skills_root)
+    if vcs_skill is not None:
+        put_vcs_skill(rep, target, [r for r in SKILL_ROOTS if not (linked and r.startswith(".agents/"))], vcs_skill)
     copy_tree(rep, h / "tagteam", target, ".claude/tagteam")
     install_codex_hooks(rep, h / "codex" / "hooks.json", target)
     copy_tree(rep, h / "codex" / "agents", target, ".codex/agents", "*.toml")
     install_agy_hooks(rep, source, target)
-    if (source / "AGENTS.md.template").is_file():
-        merge_agents_md(rep, source / "AGENTS.md.template", target)
+    if agents_text is not None:
+        merge_agents_md(rep, source / "AGENTS.md.template", target, agents_text)
     if (source / "CLAUDE.md.template").is_file():
         ensure_claude_md(rep, source / "CLAUDE.md.template", target)
     local = Path(".claude/tagteam/models.local.json")
@@ -1288,7 +1592,7 @@ def install(target, source):
                                     source / "models.local.json.example") if p.is_file()), None)
         if example:  # a plans block in an existing file stays; the installer writes none and asks nothing
             put(rep, target, local, example.read_bytes())
-    ensure_gitignore(rep, target)
+    ensure_gitignore(rep, target, vcs)
     write_claude_settings(rep, settings, target)  # last: state.py is in place, .tagteam/ is ignored, a failure stops nothing else
     write_install_record(rep, record, target)
     if not (h / "skills/model-update/SKILL.md").is_file():
@@ -1783,6 +2087,8 @@ def static_checks(target, source, host):
     else:
         warnings.append("state folder: not computed (no usable installed state.py)")
     bad, shaky, info = install_record_checks(target, source)
+    errors, warnings, notes = errors + bad, warnings + shaky, notes + info
+    bad, shaky, info = vcs_checks(target)
     return errors + bad, warnings + shaky, notes + info
 
 
@@ -3499,7 +3805,11 @@ def main(argv=None, runner=None, plat=None):
     ap.add_argument("--dry-run", action="store_true", help="with --schedule/--unschedule: print, change nothing")
     ap.add_argument("--source", default=str(Path(__file__).resolve().parent))
     ap.add_argument("--yes", action="store_true", help="with --repair-hooks: write (the installer asks nothing)")
+    ap.add_argument("--vcs", choices=VCS, help="install or update: the project's version control (default: the recorded "
+                                               "one, else detected)")
     a = ap.parse_args(argv)
+    if a.vcs and (a.check or a.repair_hooks or a.unschedule or a.dry_run):
+        ap.error("--vcs needs an install or --update")
     if a.dry_run and not (a.schedule or a.unschedule):
         ap.error("--dry-run needs --schedule or --unschedule")
     if a.schedule and a.unschedule:
@@ -3520,12 +3830,18 @@ def main(argv=None, runner=None, plat=None):
     if not (source / "harness").is_dir():
         print(f"error: no harness/ directory under source {source}", file=sys.stderr)
         return 1
-    installed = not (a.schedule and not a.update and (target / COLLECTOR_REL).is_file()) and not a.dry_run
+    installed = not (a.schedule and not a.update and not a.vcs and (target / COLLECTOR_REL).is_file()) and not a.dry_run
     if installed:
-        target.mkdir(parents=True, exist_ok=True)
+        made = [d for d in (target, *target.parents) if not os.path.lexists(d)]  # the folders this run creates
+        target.mkdir(parents=True, exist_ok=True)  # detection and the git lookups of the planning step need the folder
         try:
-            rep = install(target, source)
+            rep = install(target, source, a.vcs)
         except ClaudeSettingsError as exc:
+            for d in made:  # a stop before the first write leaves no folder behind; a non-empty one stays
+                try:
+                    d.rmdir()
+                except OSError:
+                    break
             print(f"error: {exc}", file=sys.stderr)
             return 1
         print(("Updated" if a.update else "Installed") + f" tagteam in {target}")

@@ -74,10 +74,13 @@ def setUpModule():
                   mock.patch.dict(os.environ, {install.SKIP_SCHEDULER_ENV: "1",  # inherited by every subprocess a test starts
                                                "TAGTEAM_HOME": str(Path(_home_tmp.name) / "tagteam-home"),
                                                "HOME": str(Path(_home_tmp.name) / "home"),
-                                               "USERPROFILE": str(Path(_home_tmp.name) / "home")})):
+                                               "USERPROFILE": str(Path(_home_tmp.name) / "home"),
+                                               "TAGTEAM_CLI_P4": "[]"})):  # no p4: no test runs this machine's real p4
         guard.start()
         _guards.append(guard)
     os.environ.pop("TAGTEAM_STATE_DIR", None)  # (restored at the end; a real one would send every state-folder deletion of a test there)
+    for name in ("P4CONFIG", "P4PORT"):  # (restored at the end) a test that wants a Perforce workspace sets up a fake one
+        os.environ.pop(name, None)
 
 
 def tearDownModule():
@@ -129,7 +132,16 @@ open(os.path.join(cfg, "bench.local.json"), "w").write("{}")
 '''
 ALLOW_ALL = "import sys\nsys.exit(0)\n"
 
-TEMPLATE_AGENTS = "# Agents\n\nintro v2\n\n## Project policy\n\ntemplate placeholder\n"
+TEMPLATE_AGENTS = "# Agents\n\nintro v2\n{{vcs:isolation}}\n\n## 5. Commit\n\n{{vcs:commit}}\n\n## Project policy\n\ntemplate placeholder\n"
+LEGACY_AGENTS = "# Agents\n\nintro v2\n\n## Project policy\n\ntemplate placeholder\n"  # a template from before the fragments
+
+
+def fragment_agents(tool):
+    return f"<!-- slot: isolation -->\n   {tool} isolation\n<!-- slot: commit -->\n- {tool} commit rule\n  second line\n\n"
+
+
+def fragment_skill(tool):
+    return f"# Version control: {tool}\n\n- {tool} entry\n"
 
 
 def hook(event, **extra):
@@ -162,6 +174,9 @@ def build_source(root, guard=STUB):
         "agy/hooks.json": REAL_AGY_HOOKS.read_text(encoding="utf-8"),
         "tagteam/tests/fixtures/codex_payloads.json": REAL_PAYLOADS.read_text(encoding="utf-8"),  # read from the source by --check
     }
+    for tool in ("git", "perforce", "none"):  # minimal version-control fragments, one slot each for the two placeholders
+        files[f"vcs/{tool}/agents.md"] = fragment_agents(tool)
+        files[f"vcs/{tool}/vcs.md"] = fragment_skill(tool)
     for rel, text in files.items():
         p = h / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -3258,7 +3273,7 @@ class InstallRecordTests(unittest.TestCase):
         code, out, err = self.run_main("--yes")
         self.assertEqual(code, 0, err)
         self.assertEqual(self.rec(), {"template": {"commit": first, "tag": None, "describe": self.git("describe", "--always"),
-                                                   "dirty": False}})
+                                                   "dirty": False}, "vcs": "none"})
         self.assertEqual(self.rec(self.local), {"checkout": self.src.as_posix()})  # outside the project: absolute, with /
         self.assertRegex(out, r"created\s+\.claude/tagteam/install\.json")
         self.assertRegex(out, r"created\s+\.claude/tagteam/install\.local\.json")
@@ -3301,7 +3316,8 @@ class InstallRecordTests(unittest.TestCase):
     def test_a_template_that_is_not_a_git_checkout_gets_a_record_without_a_commit(self):
         code, out, err = self.run_main("--yes")
         self.assertEqual(code, 0, err)
-        self.assertEqual(self.rec(), {"template": {"commit": None, "tag": None, "describe": None, "dirty": False}})
+        self.assertEqual(self.rec(), {"template": {"commit": None, "tag": None, "describe": None, "dirty": False},
+                                      "vcs": "none"})
         self.assertIn("not a git checkout", err)
         self.make_repo()
         with mock.patch.object(install, "git_says", return_value=(None, "", "")):  # git cannot be run at all
@@ -3480,6 +3496,520 @@ class InstallRecordTests(unittest.TestCase):
             code, out, err = self.run_main("--yes", "--update")
         self.assertIn("cannot be checked", err)
         self.assertFalse(self.local.exists())
+
+
+FAKE_P4 = r'''import os, sys, time
+args = sys.argv[1:]
+with open(os.environ["FAKE_P4_LOG"], "a", encoding="utf-8") as f:
+    f.write(" ".join(args) + "\n")
+mode = os.environ.get("FAKE_P4_MODE", "workspace")
+if args == ["set", "-q"]:
+    if mode == "hang-set":
+        time.sleep(60)
+    if mode != "noport":
+        print("P4PORT=ssl:p4.example.invalid:1666 (set)")
+    print("P4USER=bob (enviro)")
+    if os.environ.get("FAKE_P4_CONFIG"):
+        print("P4CONFIG=" + os.environ["FAKE_P4_CONFIG"])
+    if mode == "badconfig":  # a byte that is not UTF-8
+        sys.stdout.flush()
+        sys.stdout.buffer.write(b"P4CONFIG=\xff.cfg\n")
+    sys.exit(0)
+if args == ["-ztag", "info"]:
+    if mode == "hang":
+        time.sleep(60)
+    if mode == "unreachable":
+        sys.stderr.write("Perforce client error:\n\tConnect to server failed; check $P4PORT.\n")
+        sys.exit(1)
+    print("... userName bob")
+    if mode in ("noclient", "badconfig"):
+        print("... clientName *unknown*")
+        sys.exit(0)
+    print("... clientName ws1")
+    if mode == "badroot":  # the root itself, then a byte that is not UTF-8
+        sys.stdout.flush()
+        sys.stdout.buffer.write(b"... clientRoot " + os.environ["FAKE_P4_ROOT"].encode("utf-8") + b"\xff\n")
+        sys.exit(0)
+    print("... clientRoot " + (os.environ["FAKE_P4_OTHER"] if mode == "outside" else os.environ["FAKE_P4_ROOT"]))
+    print("... serverAddress p4.example.invalid:1666")
+    sys.exit(0)
+sys.stderr.write("fake p4: unexpected " + " ".join(args) + "\n")
+sys.exit(3)
+'''
+
+
+class VcsTests(unittest.TestCase):
+    """The project's version control: detection, --vcs, the record, AGENTS.md slots, the cycle skill's vcs.md, --check."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.base = Path(self._tmp.name).resolve()
+        self.src = build_source(self.base / "src")
+        self.dst = self.base / "proj"
+        self.dst.mkdir()
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for k in ("TAGTEAM_AA_API_KEY", "TAGTEAM_CONFIG_DIR", "TAGTEAM_STATE_DIR", "P4CONFIG", "P4PORT", "FAKE_P4_CONFIG"):
+            os.environ.pop(k, None)
+        self.record = self.dst / install.RECORD_REL
+        self.p4log = self.base / "p4.log"
+
+    def fake_p4(self, mode="workspace"):
+        script = self.base / "fake_p4.py"
+        script.write_text(FAKE_P4, encoding="utf-8")
+        other = self.base / "elsewhere"
+        other.mkdir(exist_ok=True)
+        os.environ.update({"TAGTEAM_CLI_P4": json.dumps([sys.executable, str(script)]), "FAKE_P4_MODE": mode,
+                           "FAKE_P4_LOG": str(self.p4log), "FAKE_P4_ROOT": str(self.dst), "FAKE_P4_OTHER": str(other)})
+
+    def p4_calls(self):
+        return self.p4log.read_text(encoding="utf-8").splitlines() if self.p4log.exists() else []
+
+    def git_init(self):
+        subprocess.run(["git", "-C", str(self.dst), "init", "-q"], check=True, capture_output=True)
+
+    def run_main(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = install.main([str(self.dst), "--source", str(self.src), "--yes", *argv])
+        return code, out.getvalue(), err.getvalue()
+
+    def check(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = install.main([str(self.dst), "--source", str(self.src), "--check"])
+        return code, out.getvalue()
+
+    def rec(self):
+        return json.loads(self.record.read_text(encoding="utf-8"))
+
+    def files(self):
+        return {p.relative_to(self.dst).as_posix() for p in self.dst.rglob("*") if ".git" not in p.relative_to(self.dst).parts}
+
+    def skill(self, root=".claude/skills"):
+        return (self.dst / root / "cycle/vcs.md").read_bytes()
+
+    def source_skill(self, tool):
+        return (self.src / "harness/vcs" / tool / "vcs.md").read_bytes()
+
+    # ---- detection
+
+    def test_a_git_folder_is_recorded_as_git_and_gets_the_git_rules(self):
+        self.git_init()
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.rec()["vcs"], "git")
+        agents = (self.dst / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertIn("intro v2\n   git isolation\n\n## 5. Commit\n\n- git commit rule\n  second line\n\n## Project policy", agents)
+        self.assertNotIn("{{vcs:", agents)
+        self.assertEqual(self.skill(), self.source_skill("git"))
+        self.assertTrue((self.dst / ".gitignore").is_file())
+        self.assertFalse((self.dst / install.P4_IGNORE).exists())
+
+    def test_a_perforce_workspace_is_recorded_and_gets_p4ignore_instead_of_gitignore(self):
+        self.fake_p4("workspace")
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.rec()["vcs"], "perforce")
+        self.assertEqual(self.p4_calls(), ["set -q", "-ztag info"])
+        self.assertEqual(self.skill(), self.source_skill("perforce"))
+        self.assertIn("   perforce isolation\n", (self.dst / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertFalse((self.dst / ".gitignore").exists())
+        ignored = (self.dst / install.P4_IGNORE).read_text(encoding="utf-8").split()
+        for rel in install.LOCAL_IGNORES + (install.STATE_IGNORE,):
+            self.assertIn(rel, ignored)
+        self.assertIn(install.P4_IGNORE_NOTE, out)
+
+    def test_a_folder_with_neither_tool_is_none(self):
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.rec()["vcs"], "none")
+        self.assertEqual(self.skill(), self.source_skill("none"))
+        self.assertEqual(self.p4_calls(), [])
+
+    def test_a_client_root_elsewhere_or_no_client_is_not_perforce(self):
+        for mode in ("outside", "noclient"):
+            with self.subTest(mode):
+                self.fake_p4(mode)
+                self.assertEqual(install.detect_vcs(self.dst)[0], "none")
+        sibling = self.base / "proj2"  # a sibling whose name starts with the root's is not inside it
+        sibling.mkdir()
+        self.fake_p4("workspace")
+        self.assertEqual(install.detect_p4(sibling)[0], "no")
+        (self.dst / "sub").mkdir()
+        self.assertEqual(install.detect_p4(self.dst / "sub")[0], "yes")
+
+    def p4config(self):
+        """A P4CONFIG file above the project, named by p4 set."""
+        os.environ["FAKE_P4_CONFIG"] = ".p4config"
+        (self.base / ".p4config").write_text("P4CLIENT=ws1\n", encoding="utf-8")
+
+    def test_both_tools_stop_before_any_write(self):
+        self.git_init()
+        self.fake_p4("unreachable")
+        self.p4config()
+        before = self.files()
+        code, out, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("is both a git work tree and a Perforce workspace; tagteam installs the rules of one tool: re-run with "
+                      "--vcs git, --vcs perforce or --vcs none; nothing was written", err)
+        self.assertEqual(self.files(), before)
+        self.assertNotIn("-ztag info", self.p4_calls())
+
+    def test_a_stop_leaves_no_new_target_folder_behind(self):
+        def at(target):
+            err = io.StringIO()
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                code = install.main([str(target), "--source", str(self.src), "--yes"])
+            return code, err.getvalue()
+
+        self.git_init()
+        cases = {"both": (lambda: (self.fake_p4("unreachable"), self.p4config()), self.dst / "new/deeper",
+                          "is both a git work tree and a Perforce workspace"),
+                 "unknown": (lambda: os.environ.pop("FAKE_P4_CONFIG"), self.base / "new/deeper",
+                             "cannot tell the project's version control"),
+                 "fragment": (lambda: (os.environ.update(TAGTEAM_CLI_P4="[]"), shutil.rmtree(self.src / "harness/vcs/none")),
+                              self.base / "new/deeper", "harness/vcs/none/agents.md is missing")}
+        for name, (prepare, target, why) in cases.items():
+            with self.subTest(name):
+                prepare()
+                code, err = at(target)
+                self.assertEqual(code, 1, err)
+                self.assertIn(why, err)
+                self.assertIn("nothing was written", err)
+                self.assertFalse(target.parent.exists(), name)  # neither the target nor the folder made for it
+        build_source(self.src)  # the fragments are back: the same new folder is installed
+        code, err = at(self.base / "new/deeper")
+        self.assertEqual(code, 0, err)
+        self.assertTrue((self.base / "new/deeper/AGENTS.md").is_file())
+
+    def test_only_a_plain_p4config_name_is_a_local_marker(self):
+        (self.base / "x").mkdir()
+        (self.base / "x/p4.cfg").write_text("P4CLIENT=ws1\n", encoding="utf-8")
+        absolute = self.base / "abs.cfg"
+        absolute.write_text("P4CLIENT=ws1\n", encoding="utf-8")
+        for value in (str(absolute), "../x/p4.cfg", "x/p4.cfg", ".", ".."):
+            with self.subTest(value):
+                os.environ["P4CONFIG"] = value
+                self.assertEqual(install.detect_p4(self.dst), ("no", "p4 not found"))
+        os.environ["P4CONFIG"] = "p4.cfg"
+        (self.dst / "p4.cfg").write_text("P4CLIENT=ws1\n", encoding="utf-8")
+        self.assertEqual(install.detect_p4(self.dst)[0], "yes")
+
+    def test_an_empty_environment_value_overrides_p4_set(self):
+        self.fake_p4("noclient")
+        self.p4config()  # p4 set names .p4config, and the file is there
+        self.assertEqual(install.detect_vcs(self.dst)[0], "perforce")
+        os.environ["P4CONFIG"] = ""
+        self.assertEqual(install.detect_vcs(self.dst), ("none", "no Perforce client here"))  # the server was asked
+        self.p4log.unlink()
+        os.environ["P4PORT"] = ""
+        self.assertEqual(install.detect_vcs(self.dst), ("none", "P4PORT is not set"))
+        self.assertEqual(self.p4_calls(), ["set -q"])
+
+    def test_p4_output_that_is_not_utf8_is_not_used_for_a_path(self):
+        (self.dst / "�.cfg").write_text("P4CLIENT=ws1\n", encoding="utf-8")  # what the replaced name would find
+        self.fake_p4("badconfig")
+        self.assertEqual(install.detect_vcs(self.dst), ("none", "no Perforce client here"))
+        self.fake_p4("badroot")
+        self.assertEqual(install.detect_vcs(self.dst), ("unknown", "the Perforce client root is not readable as UTF-8"))
+
+    def test_a_git_project_never_asks_the_perforce_server(self):
+        self.git_init()
+        for mode in ("workspace", "hang", "unreachable"):  # a P4PORT is set (p4 set), the server would say "inside"
+            with self.subTest(mode):
+                self.p4log.unlink(missing_ok=True)
+                self.fake_p4(mode)
+                started = time.monotonic()
+                self.assertEqual(install.detect_vcs(self.dst), ("git", "a git work tree"))
+                self.assertLess(time.monotonic() - started, 5)
+                self.assertEqual(self.p4_calls(), ["set -q"])
+        self.p4log.unlink()
+        self.fake_p4("workspace")
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.rec()["vcs"], "git")
+        self.assertNotIn("-ztag info", self.p4_calls())
+
+    def test_a_p4_set_that_hangs_in_a_git_project_is_git(self):
+        self.git_init()
+        self.fake_p4("hang-set")
+        with mock.patch.object(install, "P4_TIMEOUT", 1):
+            self.assertEqual(install.detect_vcs(self.dst)[0], "git")
+        self.assertEqual(self.p4_calls(), ["set -q"])
+
+    def test_a_p4_that_hangs_stops_within_the_time_limit(self):
+        for mode, call in (("hang", "p4 -ztag info"), ("hang-set", "p4 set -q")):
+            with self.subTest(mode):
+                self.p4log.unlink(missing_ok=True)
+                self.fake_p4(mode)
+                before = self.files()
+                started = time.monotonic()
+                with mock.patch.object(install, "P4_TIMEOUT", 1):
+                    code, out, err = self.run_main()
+                self.assertLess(time.monotonic() - started, 15)
+                self.assertEqual(code, 1)
+                self.assertIn(f"cannot tell the project's version control ({call} gave no answer within 1 s); re-run with --vcs", err)
+                self.assertEqual(self.files(), before)
+                if mode == "hang-set":
+                    self.assertEqual(self.p4_calls(), ["set -q"])  # no server call after a local one that hung
+
+    def test_an_unreachable_server_stops_with_its_message(self):
+        self.fake_p4("unreachable")
+        before = self.files()
+        code, out, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("cannot tell the project's version control (Perforce client error:); re-run with --vcs git", err)
+        self.assertEqual(self.files(), before)
+
+    def test_a_p4config_file_is_perforce_without_asking_the_server(self):
+        self.fake_p4("unreachable")  # the server would fail: it must not be asked
+        os.environ["FAKE_P4_CONFIG"] = ".p4config"
+        (self.base / ".p4config").write_text("P4CLIENT=ws1\n", encoding="utf-8")  # in a folder above the project
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.rec()["vcs"], "perforce")
+        self.assertNotIn("-ztag info", self.p4_calls())
+        self.assertIn("set -q", self.p4_calls())
+
+    def test_a_p4config_from_the_environment_counts_even_without_p4(self):
+        os.environ["P4CONFIG"] = "p4.cfg"
+        (self.dst / "p4.cfg").write_text("P4CLIENT=ws1\n", encoding="utf-8")
+        self.assertEqual(install.detect_vcs(self.dst)[0], "perforce")
+        os.environ["P4CONFIG"] = "absent.cfg"
+        self.assertEqual(install.detect_vcs(self.dst), ("none", "p4 not found"))
+
+    def test_no_p4port_means_no_server_call(self):
+        self.fake_p4("noport")
+        self.assertEqual(install.detect_vcs(self.dst), ("none", "P4PORT is not set"))
+        self.assertEqual(self.p4_calls(), ["set -q"])
+        os.environ["P4PORT"] = "ssl:p4.example.invalid:1666"  # the environment wins over p4 set
+        self.assertEqual(install.detect_vcs(self.dst)[0], "perforce")
+
+    def test_an_empty_override_means_no_p4_and_the_path_is_not_searched(self):
+        os.environ["TAGTEAM_CLI_P4"] = "[]"
+        with mock.patch.object(install.shutil, "which", side_effect=AssertionError("PATH searched for p4")):
+            self.assertIsNone(install.p4_argv())
+            self.assertEqual(install.detect_p4(self.dst), ("no", "p4 not found"))
+
+    def test_p4_fields_reads_both_output_shapes(self):
+        self.assertEqual(install.p4_fields("P4PORT=ssl:h:1666 (set)\nP4CONFIG=.p4config (config 'noconfig')\nP4USER=bob\n"),
+                         {"P4PORT": "ssl:h:1666", "P4CONFIG": ".p4config", "P4USER": "bob"})
+        self.assertEqual(install.p4_fields("... clientName ws\n... clientRoot C:\\a b\\c\n"),
+                         {"clientName": "ws", "clientRoot": "C:\\a b\\c"})
+
+    def test_git_without_an_answer_still_counts_when_a_git_folder_is_there(self):
+        self.git_init()
+        with mock.patch.object(install, "git_says", return_value=(None, "", "")):
+            self.assertTrue(install.detect_git(self.dst))
+            self.assertFalse(install.detect_git(self.base / "src"))
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(self.base / "missing.git")}):
+            self.assertFalse(install.detect_git(self.base / "src"))  # GIT_DIR alone is no sign
+
+    # ---- --vcs and the record
+
+    def test_vcs_beats_detection_even_when_both_tools_are_there(self):
+        self.git_init()
+        self.fake_p4("workspace")
+        self.p4config()
+        code, out, err = self.run_main("--vcs", "perforce")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.rec()["vcs"], "perforce")
+        self.assertEqual(self.p4_calls(), [])
+
+    def test_a_recorded_tool_is_used_and_p4_is_not_called(self):
+        self.run_main("--vcs", "none")
+        self.fake_p4("hang")  # detection would stop the update
+        code, out, err = self.run_main("--update")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.rec()["vcs"], "none")
+        self.assertEqual(self.p4_calls(), [])
+        self.assertNotIn("version control: was", out)
+
+    def test_switching_the_tool_replaces_vcs_md_and_says_so(self):
+        self.git_init()
+        self.run_main()
+        self.assertEqual(self.skill(), self.source_skill("git"))
+        code, out, err = self.run_main("--update", "--vcs", "none")
+        self.assertEqual(code, 0, err)
+        self.assertIn("note: version control: was git, now none", out)
+        for root in install.SKILL_ROOTS:
+            self.assertEqual(self.skill(root), self.source_skill("none"), root)
+            self.assertEqual([p.name for p in (self.dst / root / "cycle").iterdir()], ["vcs.md"])
+        self.assertIn("   none isolation\n", (self.dst / "AGENTS.md").read_text(encoding="utf-8"))
+        self.assertEqual(self.rec()["vcs"], "none")
+
+    def test_an_update_of_an_install_without_a_vcs_field_detects_the_tool(self):
+        self.git_init()
+        self.run_main()
+        doc = self.rec()
+        del doc["vcs"]
+        self.record.write_text(json.dumps(doc), encoding="utf-8")
+        code, out, err = self.run_main("--update")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.rec()["vcs"], "git")
+        self.assertNotIn("version control: was", out)
+
+    def test_vcs_is_refused_where_nothing_is_installed(self):
+        for extra in (["--check"], ["--repair-hooks"], ["--unschedule"], ["--schedule", "--dry-run"]):
+            with self.subTest(extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                install.main([str(self.dst), "--vcs", "git", *extra])
+            self.assertEqual(cm.exception.code, 2)
+
+    # ---- fragments and rendering
+
+    def test_both_skill_roots_get_one_identical_vcs_md(self):
+        self.git_init()
+        self.run_main()
+        first, second = (self.dst / root / "cycle/vcs.md" for root in install.SKILL_ROOTS)
+        self.assertEqual(first.read_bytes(), second.read_bytes())
+        self.assertEqual(install.skill_copy_errors(self.dst), [])
+
+    def test_vcs_md_is_byte_equal_in_both_roots_whatever_line_endings_were_there(self):
+        self.run_main()
+        text = fragment_skill("none")
+        for first_ending, second_ending in (("\n", "\r\n"), ("\r\n", "\n")):
+            with self.subTest(first=repr(first_ending)):
+                first, second = (self.dst / root / "cycle/vcs.md" for root in install.SKILL_ROOTS)
+                first.write_bytes(text.replace("\n", first_ending).encode("utf-8"))
+                second.write_bytes(text.replace("\n", second_ending).encode("utf-8"))
+                code, out, err = self.run_main("--update")
+                self.assertEqual(code, 0, err)
+                self.assertEqual(first.read_bytes(), text.replace("\n", first_ending).encode("utf-8"))  # kept
+                self.assertEqual(second.read_bytes(), first.read_bytes())
+                self.assertEqual(install.skill_copy_errors(self.dst), [])
+                self.assertNotIn("skills:", self.check()[1])
+
+    def test_a_template_from_before_the_fragments_installs_as_today(self):
+        shutil.rmtree(self.src / "harness/vcs")
+        (self.src / "AGENTS.md.template").write_text(LEGACY_AGENTS, encoding="utf-8")
+        code, out, err = self.run_main()
+        self.assertEqual(code, 0, err)
+        self.assertEqual((self.dst / "AGENTS.md").read_text(encoding="utf-8"), LEGACY_AGENTS)
+        for root in install.SKILL_ROOTS:
+            self.assertFalse((self.dst / root / "cycle").exists(), root)
+        self.assertEqual(self.rec()["vcs"], "none")
+
+    def test_fragments_of_another_tool_only_stop_the_install_before_any_write(self):
+        shutil.rmtree(self.src / "harness/vcs/none")
+        before = self.files()
+        code, out, err = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("error: harness/vcs/none/agents.md is missing in the template; nothing was written", err)
+        self.assertEqual(self.files(), before)
+
+    def test_template_defects_stop_the_install_before_any_write(self):
+        agents = self.src / "harness/vcs/none/agents.md"
+        template = self.src / "AGENTS.md.template"
+        cases = [
+            ("no vcs.md", lambda: (self.src / "harness/vcs/none/vcs.md").unlink(), "harness/vcs/none/vcs.md is missing"),
+            ("slot missing", lambda: agents.write_text("<!-- slot: isolation -->\nx\n", encoding="utf-8"),
+             "the version-control fragment has no slot commit"),
+            ("slot unused", lambda: agents.write_text(fragment_agents("none") + "<!-- slot: extra -->\ny\n", encoding="utf-8"),
+             "the version-control fragment has the slot extra, which the template does not use"),
+            ("left over", lambda: template.write_text(TEMPLATE_AGENTS.replace("intro v2", "see {{vcs:commit}} here"),
+                                                      encoding="utf-8"), "a {{vcs: placeholder is left"),
+            ("text first", lambda: agents.write_text("stray\n" + fragment_agents("none"), encoding="utf-8"),
+             "agents.md has text before its first slot line"),
+            ("slot twice", lambda: agents.write_text(fragment_agents("none") + "<!-- slot: commit -->\ny\n", encoding="utf-8"),
+             "agents.md names the slot commit twice"),
+            ("below policy", lambda: template.write_text(TEMPLATE_AGENTS + "{{vcs:commit}}\n", encoding="utf-8"),
+             "a {{vcs: placeholder below ## Project policy"),
+            ("no template", lambda: template.unlink(), "AGENTS.md.template is missing although the template has harness/vcs/"),
+        ]
+        for name, breaks, why in cases:
+            with self.subTest(name):
+                shutil.rmtree(self.src)
+                build_source(self.src)
+                breaks()
+                before = self.files()
+                code, out, err = self.run_main()
+                self.assertEqual(code, 1, name)
+                self.assertIn(why, err)
+                self.assertIn("nothing was written", err)
+                self.assertEqual(self.files(), before)
+
+    def test_a_crlf_fragment_renders_like_an_lf_one(self):
+        (self.src / "harness/vcs/git/agents.md").write_bytes(fragment_agents("git").encode("utf-8"))
+        slots_lf, _ = install.load_fragments(self.src, "git")
+        (self.src / "harness/vcs/git/agents.md").write_bytes(fragment_agents("git").replace("\n", "\r\n").encode("utf-8"))
+        slots_crlf, _ = install.load_fragments(self.src, "git")
+        self.assertEqual(slots_crlf, {"isolation": "   git isolation", "commit": "- git commit rule\n  second line"})
+        self.assertEqual(slots_crlf, slots_lf)
+        rendered = install.render_agents(TEMPLATE_AGENTS, slots_crlf)
+        self.assertNotIn("\r", rendered)
+        self.assertEqual(rendered, "# Agents\n\nintro v2\n   git isolation\n\n## 5. Commit\n\n- git commit rule\n  second line\n\n"
+                                   "## Project policy\n\ntemplate placeholder\n")
+
+    def test_an_update_keeps_the_projects_policy_under_the_rendered_head(self):
+        self.git_init()
+        self.run_main()
+        (self.dst / "AGENTS.md").write_text("# old head\n\n## Project policy\n\nMY POLICY\n", encoding="utf-8")
+        self.run_main("--update")
+        agents = (self.dst / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertTrue(agents.startswith("# Agents\n\nintro v2\n   git isolation\n"), agents)
+        self.assertTrue(agents.endswith("## Project policy\n\nMY POLICY\n"), agents)
+
+    # ---- --check
+
+    def test_check_is_silent_when_the_record_matches(self):
+        self.git_init()
+        self.run_main()
+        code, out = self.check()
+        self.assertNotIn("version control", out)
+        self.assertNotIn("vcs", out)
+
+    def test_check_warns_when_the_folder_looks_like_another_tool(self):
+        self.run_main()  # none
+        self.git_init()
+        code, out = self.check()
+        self.assertIn("WARN     install.json records version control 'none' but this folder looks like 'git'; if the project "
+                      f"moved, run install.py {self.dst} --update --vcs git", out)
+        self.fake_p4("workspace")
+        self.p4config()
+        out = self.check()[1]
+        self.assertIn("WARN     install.json records version control 'none' but this folder looks like both git and Perforce", out)
+
+    def test_check_of_a_git_project_makes_no_server_call(self):
+        self.git_init()
+        self.run_main()
+        self.fake_p4("hang")
+        started = time.monotonic()
+        code, out = self.check()
+        self.assertLess(time.monotonic() - started, 60)
+        self.assertNotIn("version control", out)
+        self.assertNotIn("-ztag info", self.p4_calls())
+
+    def test_check_warns_about_a_record_without_a_vcs_field(self):
+        self.run_main()
+        clean = self.check()[0]
+        doc = self.rec()
+        del doc["vcs"]
+        self.record.write_text(json.dumps(doc), encoding="utf-8")
+        code, out = self.check()
+        self.assertEqual(code, clean)  # a WARN does not change the exit code
+        self.assertIn(f"WARN     .claude/tagteam/install.json has no vcs field; run install.py {self.dst} --update", out)
+        self.record.unlink()
+        out = self.check()[1]
+        self.assertNotIn("vcs field", out)  # a missing record is reported once, by the record check
+
+    def test_check_notes_an_environment_it_cannot_check(self):
+        self.run_main("--vcs", "perforce")
+        self.fake_p4("unreachable")
+        code, out = self.check()
+        self.assertIn("note     version control: recorded 'perforce'; the environment could not be checked (Perforce client "
+                      "error:)", out)
+        self.assertNotIn("WARN     install.json records", out)
+
+    def test_check_fails_on_an_unfilled_slot_in_agents_md(self):
+        self.run_main()
+        path = self.dst / "AGENTS.md"
+        path.write_text(path.read_text(encoding="utf-8") + "{{vcs:commit}}\n", encoding="utf-8")
+        code, out = self.check()
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR    AGENTS.md has an unfilled {{vcs:...}} line", out)
 
 
 class FakeMachine:
