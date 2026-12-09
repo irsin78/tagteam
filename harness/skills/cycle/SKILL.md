@@ -78,10 +78,17 @@ a worker's report, measured 2026-11-17 / re-test after a host update]
   be added later by message. A Codex subagent is a worker by its `agent_id`; put the line in
   its brief anyway, and spawn it with `fork_turns: "none"` so it does not inherit the
   orchestrator's conversation.
-- Waiting depends on the host. Codex: subagents still running are interrupted when the orchestrator's turn
-  ends (measured in `codex exec`, hosts.md Codex notes 5), so wait for them with `wait_agent` before ending
-  the turn; let a `run` worker's command finish before ending the turn (whether it survives the end of a
-  turn is unconfirmed). agy: never end the turn without the result (the last bullet of this section).
+- Waiting depends on the host. Codex: a finishing worker started no orchestrator turn while it was watched
+  (hosts.md Codex notes 5), so keep waiting in the turn. For subagents use `wait_agent`; a user message is served
+  during it: answer it, then go on waiting. For a `run` worker use `run.py --wait <id>`, which returns within its
+  bounded wait (9 while running): repeat it, and a user message is taken up between calls at the latest. Only in
+  the interactive Codex CLI (measured on Windows, hosts.md Codex notes 5) may the turn end with workers still
+  running: first record them in status.md (`task_name`s, run ids), then tell the user in one line that they keep
+  running and that a message from the user is needed to continue; on the next user turn check once with
+  `list_agents` and `run.py --status <id>`. On Codex Desktop or any other client, and in `codex exec`, wait before
+  ending the turn (in `codex exec` running subagents are interrupted when the turn ends, and whether a `run`
+  worker survives is unconfirmed).
+  agy: never end the turn without the result (the last bullet of this section).
   Claude Code: a worker's report or completion notice also arrives after the turn has ended and starts a
   new turn (hosts.md Claude notes 5), so do not hold the turn open to wait:
   - Open so the call returns at once: a `run` worker as a background command of the shell tool, a subagent
@@ -197,7 +204,9 @@ reversible details yourself and continue. Waiting is not consent.
 2. Compare status.md with the version-control state (`vcs.md`) and with the
    workers the host lists (hosts.md). In a turn resumed with `codex exec resume`, `list_agents`
    shows no earlier subagents; use the recorded `task_name`s. [host: codex-cli 0.170.0 exec resume,
-   measured 2026-11-19 / re-test after a Codex update] Interactive Codex: unconfirmed.
+   measured 2026-11-19 / re-test after a Codex update] Interactive Codex: a later user turn of the same
+   session listed a subagent of an earlier turn (hosts.md Codex notes 5); after a resume or in a new
+   session, unconfirmed.
 3. For each running or returned unit, check the actual files before trusting the record. A `run` worker that
    was still running, or whose completion notice never arrived: `run.py --running`, then `run.py --status <id>`
    (the id is in status.md or in the folder names under `<state folder>/runs/`).

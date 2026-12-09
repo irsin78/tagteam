@@ -28,9 +28,9 @@ The first line `run.py` prints is `RUN <id> started run_dir=...`; the run's logs
 | Open | `start_session` | `Agent` (definition), else `run.py` | `spawn_agent` (definition, or `default` with `model` and `reasoning_effort`); another vendor through `run.py` with escalation | `run.py` only, started with the orchestrator's `run_command` (`BypassSandbox: true` when the sandbox blocks `run.py`; each command may ask the user to approve; agy notes 2, 8) |
 | Follow-up | `SendMessage` | resume the subagent | `followup_task` (starts a new turn of an idle worker); `send_message` only queues text and starts no turn | none: one-shot runs; relaunch with a fresh brief (routing policy) |
 | Progress | sidebar | not visible until it ends; a run: `RUN <id> started` line and `run.py --status <id>` | `list_agents` (`running`, or `completed` with the last answer); `wait_agent` (10 s to 1 h) | `RUN <id> started` line and its run folder; `run.py --status <id>` |
-| Wait | the worker's report arrives as a message | in the foreground the call returns; started in the background: the completion notice starts a new turn (a subagent's report arrives as a message; a run: `run.py --status <id>`; Claude notes 5) | `wait_agent` before ending the turn (Codex notes 5) | the completion notice agy sends when its background command ends, or `run.py --wait <id>` (agy notes 3) |
+| Wait | the worker's report arrives as a message | in the foreground the call returns; started in the background: the completion notice starts a new turn (a subagent's report arrives as a message; a run: `run.py --status <id>`; Claude notes 5) | in the turn: `wait_agent` for a subagent (a user message is answered during it); `run.py --wait <id>` for a run, which returns within its bounded wait (9 while running): repeat it, and a user message is taken up between calls at the latest (Codex notes 5) | the completion notice agy sends when its background command ends, or `run.py --wait <id>` (agy notes 3) |
 | Stop | stop the session | - | `interrupt_agent` | `run.py` ends the worker when the `--timeout` given at launch has passed; to stop earlier, end the `run.py` process by hand |
-| Later turns | automatic turns: try `start_session`; if refused, reuse the pool (Claude notes 1) | a turn started by a completion notice opens workers with `Agent` and `run.py` as usual (Claude notes 5) | resumed turns can spawn and follow up (Codex notes 6); an interactive turn started by a finishing subagent: not observed (notes 5) | unconfirmed (agy notes 8) |
+| Later turns | automatic turns: try `start_session`; if refused, reuse the pool (Claude notes 1) | a turn started by a completion notice opens workers with `Agent` and `run.py` as usual (Claude notes 5) | resumed turns can spawn and follow up (Codex notes 6); in the interactive Codex CLI a finishing worker started no orchestrator turn while it was watched; the next user turn checks `list_agents` and `run.py --status <id>` (notes 5) | unconfirmed (agy notes 8) |
 | Parallel writers | a worktree per session when needed | same | a subagent works in the orchestrator's workspace; give it a worktree inside the workspace in the brief, or use `run.py --cwd <worktree>` with escalation (unconfirmed) | `run.py --cwd <worktree>`; the launcher copies the `tagteam` hooks into it (agy notes 4) |
 | Commit, branch, worktree | as usual | as usual | escalation request (Codex notes 9) | ordinary commands, or `BypassSandbox: true` when the sandbox blocks `.git`; each may ask the user to approve (agy notes 8) |
 | Read-only review | `run.py --read-only` or a session | `run.py --read-only` | `run.py --read-only` with escalation (Codex notes 4) | `run.py --read-only` (`BypassSandbox: true` when the sandbox blocks `run.py`, agy notes 8) |
@@ -76,10 +76,20 @@ CLI subagents that can be resumed, and Codex subagents. `run.py` runs are one-sh
    A review that must not write goes through `run.py --read-only`. [host: codex-cli 0.170.0, measured
    2026-11-19 / re-test after a Codex update]
 5. When the orchestrator's turn ends, subagents still running are interrupted (in `codex exec`).
-   Wait for them with `wait_agent` before ending the turn. In interactive Codex a subagent's completion arrived
-   in the same turn while the orchestrator was in `wait_agent`; a new orchestrator turn started by a finishing
-   subagent was not observed, and whether it happens is unconfirmed. [host: codex-cli 0.170.0 exec and 0.169.0
-   interactive, measured 2026-11-19 and 2026-11-18 / re-test after a Codex update]
+   Wait for them with `wait_agent` before ending the turn. [host: codex-cli 0.170.0 exec, measured 2026-11-19 /
+   re-test after a Codex update] In interactive Codex a subagent's completion arrived in the same turn while the
+   orchestrator was in `wait_agent`. [host: codex-cli 0.169.0 interactive, measured 2026-11-18 / re-test after a
+   Codex update] Whether a `run.py` worker survives the end of a `codex exec` turn is unconfirmed: let it finish.
+   Interactive Codex CLI, driven by a local app-server stdio client on Windows: a user message sent during
+   `wait_agent` was accepted, `wait_agent` returned at once and the answer began about 2 s later (once with a long
+   wait, once with a 10 s wait). A subagent still running when the turn ended kept running and completed (twice);
+   `list_agents` in the next user turn listed it (once). The shell call that started `run.py` returned after about
+   10 s with the run still going (once). A user message sent during that shell call was answered in about 2 s
+   (once). Another run survived the end of the turn and stored its report (once). `run.py --wait <id> --secs 5` on
+   a running worker returned 9 after about 5 s (once). No finishing worker started an orchestrator turn while it
+   was watched: 13-15 s after the subagent completed, about 54 s after the run's completion was confirmed. Codex
+   Desktop was not measured. [host: codex-cli 0.174.0 interactive (app-server) Windows, measured 2026-12-09 /
+   re-test after a Codex update]
 6. In a turn resumed with `codex exec resume`, `spawn_agent` works and `followup_task` reaches a subagent of an
    earlier turn by its `task_name`, but `list_agents` does not show earlier subagents. Record each `task_name` in
    status.md. [host: codex-cli 0.170.0 exec resume, measured 2026-11-19 / re-test after a Codex
