@@ -21,6 +21,7 @@ Python 3.9+, standard library only.
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import secrets
@@ -155,6 +156,31 @@ def write_atomic(path, text):
     tmp = "%s.%s.tmp" % (path, secrets.token_hex(3))
     write_text(tmp, text)
     os.replace(tmp, path)
+
+
+USAGE_TOKENS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
+def claude_accounting(data):
+    """The token accounting of a Claude CLI JSON answer: only known fields of the expected type, the rest skipped."""
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+    out = {}
+    if not isinstance(data, dict):
+        return out
+    usage = data.get("usage")
+    if isinstance(usage, dict):
+        tokens = {k: usage[k] for k in USAGE_TOKENS if is_int(usage.get(k))}
+        if tokens:
+            out["usage"] = tokens
+    cost = data.get("total_cost_usd")
+    if is_int(cost) or (isinstance(cost, float) and math.isfinite(cost)):  # isfinite overflows on a huge int
+        out["total_cost_usd"] = cost
+    if is_int(data.get("num_turns")):
+        out["num_turns"] = data["num_turns"]
+    if isinstance(data.get("stop_reason"), str):
+        out["stop_reason"] = data["stop_reason"]
+    return out
 
 
 def parse_json(text):
@@ -1328,6 +1354,8 @@ def main(argv):
               "exit_code": code, "secs": secs, "actual_model": found, "model_match": matches if found or status in ("ok", "model_mismatch") else None,
               "read_only": args.read_only, "run_dir": run_dir}
     result["git_check"] = git_check
+    if args.vendor == "claude":  # the CLI's whole-run totals, kept so runs can be compared by cost
+        result.update(claude_accounting(data))
     if control is not None:
         result["control_plane"] = control
     result["run_exit"] = exit_code  # run.py's own exit code (exit_code above is the CLI's): --status repeats it

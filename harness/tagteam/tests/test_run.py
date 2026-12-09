@@ -523,6 +523,91 @@ class LauncherTests(RunTestBase):
         self.assertEqual(dict(run.PRIORITY)["wrote_files"], 8)
 
 
+ACCOUNTING_CLI = r'''
+import json, os, sys
+sys.stdin.read()
+model = sys.argv[sys.argv.index("--model") + 1]
+body = {"type": "result", "is_error": False, "result": "OK", "modelUsage": {model: {"inputTokens": 1}}}
+body.update(json.loads(os.environ["ACC_EXTRA"]))
+sys.stdout.write(json.dumps(body))
+'''
+ACCOUNTING_KEYS = ("usage", "total_cost_usd", "num_turns", "stop_reason")
+
+
+class AccountingTests(RunTestBase):
+    """A Claude run keeps the CLI's token accounting in result.json; only known fields of the expected type."""
+
+    def go_claude(self, extra):
+        script = os.path.join(self.tmp.name, "acc_cli.py")
+        with open(script, "w", encoding="utf-8") as fh:
+            fh.write(ACCOUNTING_CLI)
+        os.environ["TAGTEAM_CLI_CLAUDE"] = json.dumps([sys.executable, script])
+        os.environ["ACC_EXTRA"] = json.dumps(extra)
+        self.addCleanup(os.environ.pop, "ACC_EXTRA", None)
+        code, out, _ = self.go("claude")
+        self.assertEqual(code, 0, out)
+        self.assertIn("status=ok", out)
+        return last_result(self)
+
+    def test_fields_present_are_copied_with_four_token_fields_only(self):
+        usage = {"input_tokens": 12, "output_tokens": 34, "cache_read_input_tokens": 5600,
+                 "cache_creation_input_tokens": 78, "server_tool_use": {"web_search_requests": 0},
+                 "service_tier": "standard"}
+        result = self.go_claude({"usage": usage, "total_cost_usd": 0.0421, "num_turns": 3,
+                                 "stop_reason": "end_turn", "modelUsage_extra": 1})
+        self.assertEqual(result["usage"], {"input_tokens": 12, "output_tokens": 34, "cache_read_input_tokens": 5600,
+                                           "cache_creation_input_tokens": 78})
+        self.assertEqual((result["total_cost_usd"], result["num_turns"], result["stop_reason"]), (0.0421, 3, "end_turn"))
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["run_exit"], 0)
+
+    def test_absent_or_wrong_type_fields_are_skipped(self):
+        baseline = self.go_claude({})
+        for key in ACCOUNTING_KEYS:
+            self.assertNotIn(key, baseline)
+        bad = self.go_claude({"usage": {"input_tokens": "12", "output_tokens": True, "cache_read_input_tokens": 1.5},
+                              "total_cost_usd": "0.04", "num_turns": True, "stop_reason": 7})
+        for key in ACCOUNTING_KEYS:
+            self.assertNotIn(key, bad)
+        self.assertEqual(set(bad) - {"id", "run_dir"}, set(baseline) - {"id", "run_dir"})
+        partial = self.go_claude({"usage": {"input_tokens": 9, "output_tokens": None}, "total_cost_usd": 1,
+                                  "num_turns": 2.0, "stop_reason": None})
+        self.assertEqual(partial["usage"], {"input_tokens": 9})
+        self.assertEqual(partial["total_cost_usd"], 1)
+        self.assertNotIn("num_turns", partial)
+        self.assertNotIn("stop_reason", partial)
+        self.assertEqual(self.go_claude({"usage": [1, 2]}).get("usage"), None)
+
+    def test_openai_and_google_runs_get_no_accounting(self):
+        fields = {"usage": {"input_tokens": 1, "output_tokens": 2}, "total_cost_usd": 0.5, "num_turns": 1,
+                  "stop_reason": "end_turn"}
+        parse = run.parse_json
+
+        def with_accounting(text):  # every vendor's parsed CLI output carries accounting-shaped fields
+            return dict(parse(text) or {}, **fields)
+
+        with mock.patch.object(run, "parse_json", side_effect=with_accounting):
+            for vendor in ("claude", "openai", "google"):
+                code, out, _ = self.go(vendor)
+                self.assertEqual(code, 0, (vendor, out))
+                result = last_result(self)
+                for key in ACCOUNTING_KEYS:
+                    if vendor == "claude":  # the control: the fed fields do reach a Claude result
+                        self.assertIn(key, result)
+                    else:
+                        self.assertNotIn(key, result, vendor)
+
+    def test_claude_accounting_helper_ignores_non_finite_cost_and_non_dicts(self):
+        self.assertEqual(run.claude_accounting(None), {})
+        self.assertEqual(run.claude_accounting({"total_cost_usd": float("inf")}), {})
+        self.assertEqual(run.claude_accounting({"total_cost_usd": float("nan"), "num_turns": 0}), {"num_turns": 0})
+        self.assertEqual(run.claude_accounting({"total_cost_usd": 10 ** 309}), {"total_cost_usd": 10 ** 309})
+
+    def test_huge_integer_cost_still_writes_result_json(self):
+        result = self.go_claude({"total_cost_usd": 10 ** 309, "num_turns": 1})
+        self.assertEqual((result["total_cost_usd"], result["num_turns"]), (10 ** 309, 1))
+
+
 PARTNER = {
     "claude-opus-5-5@agy": {"vendor": "google", "maker": "claude", "pool": "google-partner", "cli_id": "claude-opus-5-5",
                             "aa_slug": "claude-opus-5-5", "fallback_only": True, "label": "Claude Opus 5.5 (agy)",

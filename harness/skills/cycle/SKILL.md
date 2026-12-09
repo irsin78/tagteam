@@ -111,6 +111,8 @@ a worker's report, measured 2026-11-17 / re-test after a host update]
   This applies to sessions and subagents only. A `run` worker is one-shot: for a later unit,
   launch it again with a fresh brief that carries the context it needs. If the pool runs short, tell the user in one line which worker is needed and why, and
   continue independent work.
+- Leave `run.py --timeout` at its default. A shorter limit can end the worker in the middle of its work (the run
+  ends as `timeout`, with no report from the worker); when a unit must be bounded, say the limit in the brief so the worker can plan for it.
 - For sessions and subagents, prefer a follow-up when the worker already has useful context, above all for findings
   on its own change: reuse can save the file reads. Consider a fresh worker when a short brief would be cheaper than
   carrying a long, mostly unrelated history: after a long idle time a cache miss can make a large history more

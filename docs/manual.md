@@ -833,7 +833,11 @@ checkout, or outside git, copies nothing and says nothing.
 
 **Output.** Records go to `runs/<id>/` in the state folder: `prompt.txt`, `started.json` (written before the CLI starts: the
 launcher's pid, the start time, vendor, model, effort and timeout), `stdout.txt`, `stderr.txt`, `cmd.json`, `last.txt` (the
-worker's final text), `result.json` (it holds `run_exit`, the launcher's own exit code), `report.txt` (the report below,
+worker's final text), `result.json` (it holds `run_exit`, the launcher's own exit code; a Claude run that ended with JSON
+output also keeps the CLI's whole-run accounting: `usage` with `input_tokens`, `output_tokens`, `cache_read_input_tokens`
+and `cache_creation_input_tokens`, `total_cost_usd`, `num_turns` and `stop_reason`. Each is kept only when valid: integers
+for the token counts and `num_turns`, a finite number for the cost, a string for `stop_reason`; `usage` is left out when
+none of the four counts qualifies), `report.txt` (the report below,
 written last, so a file that exists is complete), and `agy.log` for Google. The first line printed is `RUN <id> started
 run_dir=...`, so a running worker's logs can be found. The report is `RUN <id> vendor=... model=... effort=... status=...
 exit=... secs=...`, then `ACTUAL_MODEL: <model> (match)`, `EXHAUSTED:`, `ERROR:` or `WARNING:` lines where they apply

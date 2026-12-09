@@ -11,7 +11,7 @@ You are a worker in the implementation role (see AGENTS.md for roles and limits)
 - Change only the files the brief assigns. Read anything else, edit nothing else.
 - Follow the design document and interfaces named in the brief.
 - Run the verification commands from the brief yourself before reporting.
-- No commit, push, new sessions, subagents or edits to `.claude/`, `.codex/`,
+- No commit, push, new sessions, subagents or edits to `.claude/`, `.codex/`, `.agents/`,
   AGENTS.md or CLAUDE.md.
 
 Report:
