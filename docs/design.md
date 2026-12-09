@@ -182,7 +182,7 @@ Windows and Linux; measured 2026-11-18 and 2026-11-19 / re-test after a host upd
   lifted by it. A project hook that rewrites tool input is the one case where the guard may judge a different command than
   runs (section 10).
 - **Updates are the user's act.** `tagteam-update` moves the checkout by fast-forward, installs, checks and commits, and runs
-  only on request and never while `run.py --running` finds a run. Its commit is exempt from cross-vendor review only when
+  only on request and never while `run.py --running` finds a run. Its commit is exempt from review only when
   the installer's own check passed on every host the project uses (AGENTS.md section 4). The session-start notice compares
   local commits only.
 - **One state folder, outside `.git`**, because Codex sandboxes cannot write there. **One table for host handling**:

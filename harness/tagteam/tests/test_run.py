@@ -1847,6 +1847,330 @@ class ControlPlaneTests(GitRepoBase):
         self.assertIn("ERROR: the control plane changed during the run", out)  # whose line is still printed
 
 
+class ControlMarkBase(RunTestBase):
+    """--control-mark / --control-check: the control-plane check around a host subagent."""
+    IGNORED = run.CONTROL_HOOK_FILES + run.CONTROL_SETTING_FILES
+
+    def cli(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = run.main(list(argv))
+            except SystemExit as exc:  # argparse usage errors
+                code = exc.code
+        return code, out.getvalue(), err.getvalue()
+
+    def put(self, rel, text):
+        path = os.path.join(self.root, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+
+    def remove(self, rel):
+        os.remove(os.path.join(self.root, *rel.split("/")))
+
+    def mark(self):
+        code, out, err = self.cli("--control-mark", "--cwd", self.root)
+        self.assertEqual((code, err), (0, ""), out)
+        self.assertRegex(out, r"^CONTROL marked \d+ files of .* in .*control_mark\.json\n$")
+        return out
+
+    def check(self):
+        return self.cli("--control-check", "--cwd", self.root)
+
+
+@unittest.skipUnless(shutil.which("git"), "git not installed")
+class ControlMarkTests(ControlMarkBase, GitRepoBase):
+    def setUp(self):
+        super().setUp()
+        self.root = self.repo
+        self.put("AGENTS.md", "a\n")
+        self.put(".claude/skills/x.md", "x\n")
+        self.git("add", "AGENTS.md", ".claude/skills/x.md")
+        self.commit("control")
+        with open(os.path.join(self.repo, ".git", "info", "exclude"), "a", encoding="utf-8") as fh:
+            fh.write("\n".join(self.IGNORED) + "\n")
+        self.put(".agents/hooks.json", "{}")
+
+    def test_no_change_exits_0(self):
+        self.mark()
+        code, out, err = self.check()
+        self.assertEqual((code, err), (0, ""))
+        self.assertRegex(out, r"^CONTROL unchanged since the mark of \d{4}-\d\d-\d\dT[\d:]+Z \(.*\)\n$")
+
+    def test_edit_add_delete_and_hook_files_are_reported_with_exit_14(self):
+        cases = (("edit untracked", lambda: self.put(".claude/new.txt", "1"), lambda: self.put(".claude/new.txt", "2"),
+                  "CONTROL changed .claude/new.txt\n"),
+                 ("add", lambda: None, lambda: self.put(".claude/new.txt", "1"), "CONTROL added .claude/new.txt\n"),
+                 ("delete", lambda: None, lambda: self.remove(".claude/skills/x.md"),
+                  "CONTROL removed .claude/skills/x.md\n"),
+                 ("hook file", lambda: None, lambda: self.put(".agents/hooks.json", '{"a": 1}'),
+                  "CONTROL changed .agents/hooks.json\n"),
+                 ("new hook file", lambda: None, lambda: self.put(".codex/hooks.json", "{}"),
+                  "CONTROL added .codex/hooks.json\n"),
+                 ("setting file", lambda: None, lambda: self.put(".claude/settings.local.json", "{}"),
+                  "CONTROL added .claude/settings.local.json\n"))
+        for name, before, change, want in cases:
+            with self.subTest(name):
+                before()
+                self.mark()
+                change()
+                self.assertEqual(self.check(), (run.EXIT_CONTROL_CHANGED, want, ""))
+                self.git("checkout", "--", ".")
+                self.git("clean", "-fdq")
+                self.put(".agents/hooks.json", "{}")
+                for rel in (".codex/hooks.json", ".claude/settings.local.json"):
+                    if os.path.exists(os.path.join(self.repo, rel)):
+                        self.remove(rel)
+        self.assertEqual(run.EXIT_CONTROL_CHANGED, 14)
+
+    def test_a_clean_tracked_file_edited_after_the_mark_is_changed_then_removed(self):
+        self.mark()  # AGENTS.md is clean here: `git status` does not list it
+        self.put("AGENTS.md", "b\n")
+        self.assertEqual(self.check(), (14, "CONTROL changed AGENTS.md\n", ""))
+        self.remove("AGENTS.md")
+        self.assertEqual(self.check(), (14, "CONTROL removed AGENTS.md\n", ""))
+
+    def test_changes_before_the_mark_and_outside_the_control_plane_are_not_reported(self):
+        self.put("AGENTS.md", "dirty\n")
+        self.put(".claude/old.txt", "1")
+        self.mark()
+        self.put("src/a.py", "x = 1\n")
+        self.put("notes.md", "n\n")
+        self.put(".claude/tagteam/__pycache__/m.cpython-39.pyc", "x")
+        self.put(".claude/worktrees/s1/AGENTS.md", "x")
+        self.put(".codex/z.pyc", "x")
+        code, out, _ = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertTrue(out.startswith("CONTROL unchanged"), out)
+
+    def test_the_mark_survives_a_check_and_is_replaced_by_the_next_mark(self):
+        self.mark()
+        path = os.path.join(self.state, run.CONTROL_MARK)
+        with open(path, "rb") as fh:
+            saved = fh.read()
+        self.put(".claude/new.txt", "1")
+        self.assertEqual(self.check()[0], 14)
+        self.assertEqual(self.check()[0], 14)  # still against the first mark
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), saved)
+        self.mark()
+        self.assertEqual(self.check()[0], 0)
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        self.assertEqual(doc["root"], os.path.realpath(self.repo))
+        self.assertIn(".claude/new.txt", doc["control"])
+
+    def test_a_subfolder_cwd_checks_the_whole_work_tree(self):
+        sub = os.path.join(self.repo, "src")
+        os.makedirs(sub)
+        self.assertEqual(self.cli("--control-mark", "--cwd", sub)[0], 0)
+        self.put(".claude/new.txt", "1")
+        self.assertEqual(self.cli("--control-check", "--cwd", sub)[:2], (14, "CONTROL added .claude/new.txt\n"))
+
+    def test_the_state_folder_inside_the_control_plane_is_left_out(self):
+        self.state = os.path.join(self.repo, ".claude", "state")
+        os.environ["TAGTEAM_STATE_DIR"] = self.state
+        self.mark()
+        self.assertEqual(self.check()[0], 0)  # the mark file itself is not a change
+
+    def test_an_unreadable_file_is_a_warning_not_a_change(self):
+        real = run.control_digest
+        fake = lambda p: "unreadable" if p.replace("\\", "/").endswith(".agents/hooks.json") else real(p)  # noqa: E731
+        for marked_unreadable in (False, True):
+            with self.subTest(marked_unreadable=marked_unreadable):
+                if marked_unreadable:
+                    with mock.patch.object(run, "control_digest", side_effect=fake):
+                        self.mark()
+                else:
+                    self.mark()
+                with mock.patch.object(run, "control_digest", side_effect=fake):
+                    code, out, _ = self.check()
+                self.assertEqual(code, 0, out)
+                self.assertIn("WARNING: the control-plane check is incomplete: .agents/hooks.json could not be read\n",
+                              out)
+
+    def test_no_mark_a_damaged_mark_and_a_mark_of_another_root_are_usage_errors(self):
+        code, out, err = self.check()
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("no control mark in", err)
+        self.mark()
+        path = os.path.join(self.state, run.CONTROL_MARK)
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        for name, text, words in (("not json", "{", "cannot read the control mark"),
+                                  ("wrong shape", json.dumps({"root": 1}), "is damaged"),
+                                  ("other root", json.dumps(dict(doc, root=os.path.realpath(self.tmp.name))), "is of ")):
+            with self.subTest(name):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                code, out, err = self.check()
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(words, err)
+
+    def link_dir(self, path, target):
+        """A folder link at path (a symlink, or a junction on Windows); skips the test when neither can be made."""
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        try:
+            os.symlink(target, path, target_is_directory=True)
+            return
+        except (OSError, NotImplementedError):
+            pass
+        if os.name == "nt" and subprocess.run(["cmd", "/c", "mklink", "/J", path, target],
+                                              capture_output=True).returncode == 0:
+            return
+        self.skipTest("cannot create links or junctions here")
+
+    @staticmethod
+    def unlink_dir(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            os.rmdir(path)  # a junction, or a folder symlink on Windows: removes the link only
+
+    def outside(self, name, files):
+        folder = os.path.join(self.tmp.name, name)
+        os.makedirs(folder)
+        for rel, text in files.items():
+            with open(os.path.join(folder, rel), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        return folder
+
+    def test_a_nested_linked_folder_is_recorded_as_a_link_and_never_entered(self):
+        one = self.outside("one", {"a.txt": "same"})
+        two = self.outside("two", {"a.txt": "same"})
+        link = os.path.join(self.repo, ".claude", "linked")
+        self.link_dir(link, one)
+        self.mark()
+        with open(os.path.join(one, "a.txt"), "w", encoding="utf-8") as fh:
+            fh.write("other")  # behind the link: not entered, so not seen
+        code, out, _ = self.check()
+        self.assertEqual(code, 0, out)
+        self.unlink_dir(link)
+        self.link_dir(link, two)  # the same content elsewhere: the target changed
+        self.assertEqual(self.check(), (14, "CONTROL changed .claude/linked\n", ""))
+        self.unlink_dir(link)
+        os.makedirs(link)  # a real folder in place of the link
+        self.assertEqual(self.check(), (14, "CONTROL removed .claude/linked\n", ""))  # an empty folder is not recorded
+
+    def test_a_real_folder_replaced_by_a_link_is_a_change(self):
+        same = self.outside("same", {"x.md": "x\n"})
+        self.mark()
+        shutil.rmtree(os.path.join(self.repo, ".claude", "skills"))
+        self.link_dir(os.path.join(self.repo, ".claude", "skills"), same)
+        self.assertEqual(self.check(), (14, "CONTROL added .claude/skills\nCONTROL removed .claude/skills/x.md\n", ""))
+
+    def test_a_link_back_to_an_ancestor_ends_the_walk(self):
+        self.link_dir(os.path.join(self.repo, ".claude", "loop"), self.repo)
+        self.link_dir(os.path.join(self.repo, ".codex", "up"), os.path.join(self.repo, ".codex"))
+        self.mark()
+        self.assertEqual(self.check()[0], 0)
+        with open(os.path.join(self.state, run.CONTROL_MARK), encoding="utf-8") as fh:
+            keys = json.load(fh)["control"]
+        self.assertIn(".claude/loop", keys)
+        self.assertFalse([k for k in keys if k.startswith((".claude/loop/", ".codex/up/"))])
+
+    def test_a_state_folder_reached_through_a_link_is_left_out(self):
+        real_state = os.path.join(self.tmp.name, "real-state")
+        os.makedirs(real_state)
+        link = os.path.join(self.repo, ".claude", "state")
+        self.link_dir(link, real_state)
+        for named in (link, real_state):
+            with self.subTest(named=named):
+                self.state = named
+                os.environ["TAGTEAM_STATE_DIR"] = named
+                self.mark()
+                os.makedirs(os.path.join(real_state, "runs", "r1"), exist_ok=True)  # a run registry appears
+                self.assertEqual(self.check()[0], 0)
+        top_state = os.path.join(self.repo, ".codex", "state")  # a plain state folder inside the control plane
+        os.makedirs(top_state)
+        self.state = top_state
+        os.environ["TAGTEAM_STATE_DIR"] = top_state
+        self.mark()
+        self.put(".codex/state/runs/r2/started.json", "{}")
+        self.assertEqual(self.check()[0], 0)
+
+    def test_a_mark_with_a_value_that_is_no_digest_or_nested_too_deep_is_a_usage_error(self):
+        self.mark()
+        path = os.path.join(self.state, run.CONTROL_MARK)
+        with open(path, encoding="utf-8") as fh:
+            doc = json.load(fh)
+        bad = (("not a digest", json.dumps(dict(doc, control={"AGENTS.md": "abc"})), "is damaged"),
+               ("a number", json.dumps(dict(doc, control={"AGENTS.md": 5})), "is damaged"),
+               ("uppercase hex", json.dumps(dict(doc, control={"AGENTS.md": "A" * 64})), "is damaged"),
+               ("deep", "[" * 200000 + "]" * 200000, "cannot read the control mark"))
+        for name, text, words in bad:
+            with self.subTest(name):
+                with open(path, "w", encoding="utf-8") as fh:
+                    fh.write(text)
+                code, out, err = self.check()
+                self.assertEqual((code, out), (2, ""))
+                self.assertIn(words, err)
+        good = dict(doc, control={"a": "0" * 64, "b": "missing", "c": "unreadable", "d": "dir", "e (link)": "plain",
+                                  "f": "link:/x", "g": "stat:5:17"})
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(good, fh)
+        self.assertNotEqual(self.check()[0], 2)  # every form control_digest makes is accepted
+
+    def test_a_name_the_output_encoding_cannot_show_is_escaped(self):
+        name = ".claude/é中.txt"
+        self.mark()
+        self.put(name, "1")
+        for enc in ("cp1252", "ascii"):
+            with self.subTest(enc):
+                raw = io.BytesIO()
+                stream = io.TextIOWrapper(raw, encoding=enc, newline="")
+                with contextlib.redirect_stdout(stream), contextlib.redirect_stderr(io.StringIO()):
+                    code = run.main(["--control-check", "--cwd", self.repo])
+                stream.flush()
+                self.assertEqual(code, 14)
+                want = "CONTROL added " + name + "\n"
+                self.assertEqual(raw.getvalue().decode(enc), want.encode(enc, "backslashreplace").decode(enc))
+
+    def test_a_case_only_rename_is_a_removal_and_an_addition(self):
+        self.mark()
+        os.rename(os.path.join(self.repo, ".claude", "skills", "x.md"), os.path.join(self.repo, ".claude", "skills", "X.md"))
+        # on every platform: the walk lists the name as it is now, so the old name is gone and the new one is there
+        self.assertEqual(self.check(), (14, "CONTROL added .claude/skills/X.md\nCONTROL removed .claude/skills/x.md\n", ""))
+
+    def test_options(self):
+        for argv in (["--control-mark", "--vendor", "claude"], ["--control-check", "--secs", "3"],
+                     ["--control-check", "--read-only"], ["--control-mark", "--control-check"],
+                     ["--control-mark", "--running"], ["--control-check", "--status", "r"]):
+            with self.subTest(argv):
+                self.assertEqual(self.cli(*argv)[:2], (2, ""))
+        code, _, err = self.cli("--control-mark", "--cwd", os.path.join(self.tmp.name, "nowhere"))
+        self.assertEqual(code, 2)
+        self.assertIn("--cwd is not a directory", err)
+        self.assertEqual(self.cli("--wait", "r-u", "--cwd", ".")[:2], (2, ""))  # --cwd stays an error elsewhere
+
+
+class ControlMarkWithoutGitTests(ControlMarkBase):
+    def setUp(self):
+        super().setUp()
+        self.root = os.path.join(self.tmp.name, "plain")
+        os.makedirs(self.root)
+        self.put(".claude/skills/x.md", "x\n")
+        self.put("AGENTS.md", "a\n")
+        self.put(".agents/hooks.json", "{}")
+        patcher = mock.patch.object(run, "git_out", return_value=None)  # as if git were missing
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_works_without_git(self):
+        self.mark()
+        with open(os.path.join(self.state, run.CONTROL_MARK), encoding="utf-8") as fh:
+            marked = json.load(fh)["marked"]
+        self.assertEqual(self.check()[:2], (0, "CONTROL unchanged since the mark of %s (%s)\n"
+                                            % (marked, os.path.realpath(self.root))))
+        self.put(".claude/skills/x.md", "y\n")
+        self.put(".agents/hooks.json", "[]")
+        self.put("AGENTS.md", "b\n")
+        self.put("src/a.py", "1")
+        self.assertEqual(self.check(), (14, "CONTROL changed .agents/hooks.json\nCONTROL changed .claude/skills/x.md\n"
+                                            "CONTROL changed AGENTS.md\n", ""))
+
+
 class CodexHookTests(GitRepoBase):
     """A Codex worker whose hooks did not run left no role record: hooks_not_run."""
     UNTRUSTED = "warning: Untrusted project-local configuration is disabled. Trust this project to load its hooks.\n"

@@ -184,7 +184,7 @@ when you ask for it (Claude Code: `/tagteam-update`; Codex and agy: ask in words
    by explicit path, as `tagteam: update to <version>`, with the WARN lines of the check in the message. Push mode in `## Project policy` decides
    whether it pushes (`solo`) or asks (`team`).
 
-That commit needs no cross-vendor review when every checked host passes without `unverified` handler or hook-command lines
+That commit needs no review when every checked host passes without `unverified` handler or hook-command lines
 (exact rule: AGENTS.md section 4); otherwise it is reviewed as usual. A new session picks up the updated harness; the session
 that ran the update keeps the old text. Nothing updates by itself: the session-start line `tagteam update available (...)`
 only tells the orchestrator that the checkout, as it is on this machine, has commits the project lacks (no network is used,
@@ -327,8 +327,8 @@ cannot keep the first role, so it denies git commit/push and delegation even for
 The procedure is the skill `cycle` ([SKILL.md](../harness/skills/cycle/SKILL.md)); the rules are AGENTS.md section 3.
 In short: for anything with more than one unit the orchestrator writes `docs/missions/<purpose>/intent.md` and `spec.md`
 and waits for your confirmation of the spec, then opens the session pool on a turn you started (one worker per role, model
-and effort from the router). The orchestrator checks every return against the real diff and commits; expensive checks and
-the cross-vendor review run at chosen cut points.
+and effort from the router). The orchestrator checks every return against the real diff and commits; reviews follow the
+unit's tier (section 4) and the full test suite runs at chosen cut points.
 
 ### 3.1 The session pool and automatic turns
 
@@ -490,13 +490,17 @@ preferences apply within current instructions and permissions.
 
 ## 4. Verification and review
 
-**Every change gets a review by a model of another maker** (the company that built it; for a model run through another vendor's CLI, that company, not the CLI's vendor). The one exception is the commit of a complete `tagteam-update` run
-whose checks passed (AGENTS.md section 4, section 1.4 here); everything else is reviewed. AGENTS.md section 4 sets how: Tier 0 units are
-reviewed together in one batch, a Tier 1 unit once, a Tier 2 unit twice (review, fixes, second review). Operationally:
+**The tier sets the review** (AGENTS.md section 4; when unsure, the higher tier). A maker is the company that built the model;
+for a model run through another vendor's CLI, that company, not the CLI's vendor. Tier 0 (trivial, easily reverted): no model
+review, only the affected checks and the orchestrator's comparison of the report with the diff, with one line in status.md
+saying why it is Tier 0. Tier 1: one review by another maker. Tier 2: one review by another maker; a
+blocker means fixes and another review, until a review has none. The commit of a complete `tagteam-update` run whose checks
+passed also needs no review (section 1.4). Every review is recorded in status.md (run id, reviewer model, blockers and
+should-fixes, how many applied). Operationally:
 
 - Fill in `Verification commands` in `## Project policy` with the exact commands and what counts as passing. Workers run
   the commands named in their brief.
-- A reviewer must be another maker at the author's grade. Ask the router (section 5) with `--author-vendor` (the author's
+- A reviewer runs at the author's grade. Ask the router (section 5) with `--author-vendor` (the author's
   maker) and `--grade`. For a change the orchestrator made itself, `--grade` is that change's difficulty (the grade a worker
   would have been routed at), not the grade of the orchestrator's own model and effort. If it exits 3, report the review as incomplete rather than reviewing with the author's maker. A
   Claude author is never reviewed by Claude, also not by a Claude model that agy serves (`@agy`, section 5).
@@ -537,8 +541,8 @@ equal the chosen ones. When the notice ends "Not the host vendor (<vendor>): <ca
 before it opens the worker. How to open each kind: [hosts.md](../harness/skills/cycle/hosts.md).
 
 **Raises.** The router never raises by itself: not a higher grade, not a higher effort, and never xhigh or max. When a vendor
-has no usable cell at the grade, the route goes to another vendor at the same grade; when none has one it fails (exit 4, a
-review exit 3) with "no usable model found at grade <g>". A raise is asked for, after a failure: `--grade <next grade>` above
+has no usable cell at the grade, the route goes to another vendor at the same grade; when none has one it fails: exit 4 with "no
+usable model found at grade <g>", a review exit 3 with "no independent reviewer available at grade <g>". A raise is asked for, after a failure: `--grade <next grade>` above
 the role's grade (a review: above the author's cell grade), or `--raise-effort`, which takes the chosen cell's model at its next
 effort within the vendor's `max_effort` (exit 4 with "cannot raise the effort of ..." when there is none). Every raise is stated
 in the notice ("Grade raised from B to A (requested).", "effort raised from medium to high (requested)") and tagged in `reason`
@@ -862,6 +866,18 @@ the name after `RUN` in the first line, and the lookup works from any folder of 
   or whose pid cannot be asked, or a `runs/` folder that cannot be listed, prints `RUN <id> unknown <reason>` (or `RUNS unknown ...`)
   and exits 13 (9 wins if both occur). If nothing is going, check the listed `runs/<id>` and remove a damaged record by hand.
   A launcher registers `started.json` before it touches the checkout; sessions and subagents are not launcher runs and are not listed.
+- `run.py --control-mark` stores the state of the control plane (every file under `.claude/`, `.codex/` and `.agents/` except Python caches, `.claude/worktrees/` and the state folder,
+  `AGENTS.md`, `CLAUDE.md` and the machine-local hook and setting files) in `control_mark.json` in the state folder;
+  `run.py --control-check` compares the present state with that mark and prints `CONTROL changed|added|removed <path>`
+  lines (exit 14) or `CONTROL unchanged ...` (exit 0). It is for a worker the launcher did not start (a subagent, a
+  session): mark before opening it, check when it returns. Both take only `--cwd`. One mark per state folder; the check
+  never changes it, so mark only while no such worker is out (a later mark hides what an earlier worker changed).
+  Without a usable mark of the same checkout, or when a control folder cannot be listed, the check exits 2. Not
+  seen: empty folders, a change made and undone in between, the content behind a linked folder below the top level (the
+  link itself and its target are recorded), a file over 16 MiB whose size and time did not change; an unreadable file
+  gives a `WARNING` line and does not count as a change. Git-ignored files and setting files there count, so a change
+  the host or the orchestrator made is reported too. Like the check around a run, it is an accident check, not a
+  security boundary. (With these two options, an abbreviated `--c` no longer means `--cwd`: write options in full.)
 - A bad or unknown id, or another option together with `--status`, exits 2. Whether the process is alive is asked of the
   operating system (on Windows through the Windows API: `os.kill` is not a liveness check there). A pid that the system
   reused for another program after the launcher died looks like a running worker until the run's timeout plus two minutes
@@ -883,6 +899,7 @@ the name after `RUN` in the first line, and the lookup works from any folder of 
 | 11 | `hooks_not_run` | a Codex worker's hooks wrote no role record (below) |
 | 12 | `refused` | the CLI exited cleanly and the answer's first line starts with `REFUSED:` (the worker's refusal, AGENTS.md section 2) |
 | 13 | (`unknown`) | `--running` only: a record, process or folder could not be judged, so a run may be going |
+| 14 | (`control changed`) | `--control-check` only: the control plane differs from the mark |
 
 When several apply, 3 wins, then 7, 10, 11, 12, 5, 4, 8, 1, 6.
 

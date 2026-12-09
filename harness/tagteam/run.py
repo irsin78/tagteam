@@ -9,6 +9,9 @@ Options, exit codes, records and the git check's limits: `run.py --help` and doc
   `pool`, else its vendor. A model reached through another vendor's CLI (id `<name>@agy`) runs as its `cli_id`.
 - After a run: the git check, a control-plane check (.claude/, .codex/, .agents/, AGENTS.md, CLAUDE.md and the
   machine-local files git ignores, compared before and after) and, for Codex, a check that its hooks wrote a role record.
+- --control-mark / --control-check: the same control-plane check around anything else (a host subagent): the mark
+  stores the digests of every file in the control plane in <state dir>/control_mark.json, the check compares the
+  checkout with it (exit 14 when something changed) and leaves the mark in place.
 - Codex on Windows gets `-c windows.sandbox=<value>` from models.local.json codex.windows_sandbox
   [host: codex-cli 0.169.0 Windows, the elevated sandbox failed every command with CreateProcessWithLogonW 1385,
   measured 2026-11-17; codex-cli 0.170.0 ran `codex exec` commands under elevated on one PC (two runs, not
@@ -90,6 +93,8 @@ DEFAULT_TIMEOUT = 1800
 WAIT_DEFAULT, WAIT_MAX = 8, 9
 EXIT_NO_REPORT, EXIT_RUNNING = 6, 9  # --status / --wait: the run ended without a report / is still running
 EXIT_UNKNOWN = 13  # --running: something could not be read or asked, so a run may be going
+EXIT_CONTROL_CHANGED = 14  # --control-check: the control plane differs from the stored mark
+CONTROL_MARK = "control_mark.json"  # --control-mark: one per state folder, overwritten by the next mark
 PID_GRACE = 120  # seconds past a run's timeout before a live pid is taken for a reused one
 RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")  # a name under runs/: no separator, no ".."
 PROCESS_QUERY_LIMITED_INFORMATION, STILL_ACTIVE, ERROR_ACCESS_DENIED, ERROR_INVALID_PARAMETER = 0x1000, 259, 5, 87
@@ -1115,6 +1120,158 @@ def lookup(args):
     return code
 
 
+# ---- --control-mark and --control-check ----------------------------------------------------------
+# A run compares the paths `git status` lists before and after; a mark taken now and checked later cannot: a path that
+# was clean at the mark is not in it, so its old content is unknown and a new file cannot be told from an edited one.
+# So the mark keeps the digest of every file in the control plane (walked, with control_path's exclusions), with git
+# or without it; the machine-local files and the link markers come from control_digests as in a run.
+
+def control_root(cwd):
+    """The work tree the check is about: git's top level of cwd, else cwd itself; a real path."""
+    top = git_out(cwd, "rev-parse", "--show-toplevel")
+    return os.path.realpath(top or cwd)
+
+
+CONTROL_MARK_DIGEST = re.compile(r"[0-9a-f]{64}|missing|unreadable|dir|plain|link:.+|stat:\d+:-?\d+", re.S)
+
+
+def _say(text):
+    """Write to stdout; a character its encoding cannot show is written as a backslash escape, never an error."""
+    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
+    try:
+        text = text.encode(enc, errors="backslashreplace").decode(enc, errors="replace")
+    except LookupError:
+        text = text.encode("ascii", errors="backslashreplace").decode("ascii")
+    sys.stdout.write(text)
+
+
+def _state_skip(state):
+    """The state folder as normcased paths for control_files: as named and as resolved (it may be reached by a link)."""
+    return sorted({os.path.normcase(os.path.normpath(os.path.abspath(state))), os.path.normcase(os.path.realpath(state))})
+
+
+def control_files(root, skip):
+    """(paths, links): every file of the control plane under `root` as a forward-slash relative path, and
+    {path: 'link:<sha256 of the resolved target>'} for each folder below the top level that is a symlink or a junction
+    (it resolves elsewhere than its own place): listed, never entered, so replacing a folder by a link or retargeting
+    one is a change and a link back to an ancestor ends the walk. A top-level control folder is entered even when it
+    is a link (control_digests marks that). Folders that control_path leaves out (Python caches, .claude/worktrees/)
+    and the state folder (`skip`: normcased paths, compared with the path as walked and as resolved) are left out.
+    A folder that cannot be listed raises OSError."""
+    def raise_it(exc):
+        raise exc
+
+    def skipped(*paths):
+        return any(_under(os.path.normcase(os.path.normpath(p)), skip) for p in paths)
+    rels, links = [], {}
+    for name in sorted(os.listdir(root)):
+        full = os.path.join(root, name)
+        if not control_path(name) or skipped(full, os.path.realpath(full)):
+            continue
+        if not os.path.isdir(full):
+            rels.append(name)
+            continue
+        for dirpath, dirnames, filenames in os.walk(full, onerror=raise_it):
+            base = os.path.relpath(dirpath, root).replace(os.sep, "/")
+            real_dir = os.path.realpath(dirpath)
+            keep = []
+            for d in sorted(dirnames):
+                rel, sub, own = base + "/" + d, os.path.join(dirpath, d), os.path.join(real_dir, d)
+                if not control_path(rel) or skipped(sub, own):
+                    continue
+                target = os.path.realpath(sub)
+                if os.path.islink(sub) or os.path.normcase(target) != os.path.normcase(own):
+                    links[rel] = "link:" + hashlib.sha256(os.fsencode(os.path.normcase(target))).hexdigest()
+                else:
+                    keep.append(d)
+            dirnames[:] = keep
+            rels.extend(base + "/" + f for f in sorted(filenames) if control_path(base + "/" + f)
+                        and not skipped(os.path.join(dirpath, f), os.path.join(real_dir, f)))
+    return rels, links
+
+
+def control_snapshot(root, state):
+    """The digests --control-mark stores and --control-check compares; OSError when a folder cannot be listed."""
+    rels, links = control_files(root, _state_skip(state))
+    digests = control_digests(root, rels)
+    digests.update(links)
+    return digests
+
+
+def control_mark(cwd):
+    """--control-mark: store the control-plane digests of the checkout at cwd in <state dir>/control_mark.json."""
+    state = statelib.state_dir(cwd)
+    try:
+        statelib.ensure_writable(state)
+    except statelib.StateError as exc:
+        return fail(str(exc))
+    root = control_root(cwd)
+    try:
+        digests = control_snapshot(root, state)
+    except OSError as exc:
+        return fail("cannot read the control plane of %s: %s" % (root, exc))
+    now = iso(utc_now())
+    path = os.path.join(state, CONTROL_MARK)
+    try:
+        write_atomic(path, json.dumps({"marked": now, "root": root, "control": digests}, indent=2) + "\n")
+    except OSError as exc:
+        return fail("cannot write %s: %s" % (path, exc))
+    files = sum(1 for p, v in digests.items() if not p.endswith(" (link)") and v != "missing")
+    _say("CONTROL marked %d files of %s at %s in %s\n" % (files, root, now, path))
+    return 0
+
+
+def control_check(cwd):
+    """--control-check: compare the control plane of the checkout at cwd with the stored mark. One line per path
+    (`changed`, `added`, `removed`) and exit EXIT_CONTROL_CHANGED, or `unchanged` and 0. A path unreadable on either
+    side is a WARNING, not a change. The mark stays."""
+    state = statelib.state_dir(cwd)
+    path = os.path.join(state, CONTROL_MARK)
+    try:
+        with open(path, encoding="utf-8") as fh:
+            mark = json.load(fh)
+    except FileNotFoundError:
+        return fail("no control mark in %s: run `run.py --control-mark` first" % state)
+    except (OSError, ValueError, RecursionError) as exc:
+        return fail("cannot read the control mark %s: %s; run `run.py --control-mark` again"
+                    % (path, exc.__class__.__name__ if isinstance(exc, RecursionError) else exc))
+    before = mark.get("control") if isinstance(mark, dict) else None
+    if (not isinstance(before, dict) or not isinstance(mark.get("root"), str) or not isinstance(mark.get("marked"), str)
+            or not all(isinstance(k, str) and isinstance(v, str) and CONTROL_MARK_DIGEST.fullmatch(v)
+                       for k, v in before.items())):
+        return fail("the control mark %s is damaged; run `run.py --control-mark` again" % path)
+    root = control_root(cwd)
+    if os.path.normcase(mark["root"]) != os.path.normcase(root):
+        return fail("the control mark %s is of %s, not of %s; run `run.py --control-mark` here first"
+                    % (path, mark["root"], root))
+    try:
+        after = control_snapshot(root, state)
+    except OSError as exc:
+        return fail("cannot read the control plane of %s: %s" % (root, exc))
+    old = {p: v for p, v in before.items() if v != "missing"}
+    new = {p: v for p, v in after.items() if v != "missing"}
+    lines, blind, capped = [], [], []
+    for p in sorted(set(old) | set(new)):
+        a, b = old.get(p), new.get(p)
+        if "unreadable" in (a, b):  # as control_compare: proves nothing, also when unreadable on both sides
+            blind.append(p)
+        elif a == b:
+            if a.startswith("stat:"):
+                capped.append(p)
+        else:
+            lines.append("CONTROL %s %s\n" % ("added" if a is None else "removed" if b is None else "changed", p))
+    if blind:
+        _say("WARNING: the control-plane check is incomplete: %s could not be read\n" % ", ".join(blind))
+    if capped:
+        _say("WARNING: the control-plane check for %s compared size and time only (file over %d MiB)\n"
+                         % (", ".join(capped), CONTROL_HASH_CAP >> 20))
+    if lines:
+        _say("".join(lines))
+        return EXIT_CONTROL_CHANGED
+    _say("CONTROL unchanged since the mark of %s (%s)\n" % (mark["marked"], root))
+    return 0
+
+
 # ---- main ---------------------------------------------------------------------------------
 
 RUN_ONLY = ("vendor", "model", "effort", "prompt_file", "cwd", "timeout", "read_only", "run_commands", "allow_command")
@@ -1142,6 +1299,13 @@ def parse_args(argv):
                       "going, one per line (id, vendor, model, seconds, pid); exit %d if one is going, %d if something could "
                       "not be read or asked so a run may be going, else 0 and `no running runs`; reads files "
                       "only, no other option" % (EXIT_RUNNING, EXIT_UNKNOWN))
+    look.add_argument("--control-mark", action="store_true", help="store the control-plane digests of the checkout "
+                      "(--cwd, default the current folder) in <state dir>/%s, replacing an earlier mark; no other option "
+                      "but --cwd" % CONTROL_MARK)
+    look.add_argument("--control-check", action="store_true", help="compare the control plane with the stored mark: "
+                      "one line per changed, added or removed path and exit %d, or `unchanged` and 0; exit 2 when there "
+                      "is no usable mark for this checkout; the mark stays; no other option but --cwd"
+                      % EXIT_CONTROL_CHANGED)
     p.add_argument("--secs", type=int, default=None,
                    help="with --wait: seconds to wait, default %d, at most %d" % (WAIT_DEFAULT, WAIT_MAX))
     args = p.parse_args(argv)
@@ -1149,6 +1313,9 @@ def parse_args(argv):
     if args.running:
         if given or args.secs is not None:
             p.error("--running takes no other option")
+    elif args.control_mark or args.control_check:
+        if [o for o in given if o != "cwd"] or args.secs is not None:
+            p.error("--control-mark and --control-check take no other option but --cwd")
     elif args.status is None and args.wait is None:
         missing = [o for o in ("vendor", "model", "effort", "prompt_file") if getattr(args, o) is None]
         if missing:
@@ -1182,6 +1349,11 @@ def main(argv):
         return fail("refused: this process is already a launcher worker (no re-delegation)")
     if args.running:
         return list_running()
+    if args.control_mark or args.control_check:
+        cwd = os.path.abspath(args.cwd or os.getcwd())
+        if not os.path.isdir(cwd):
+            return fail("--cwd is not a directory: " + cwd)
+        return control_mark(cwd) if args.control_mark else control_check(cwd)
     if args.status is not None or args.wait is not None:
         return lookup(args)
     config_dir = os.environ.get("TAGTEAM_CONFIG_DIR") or HERE

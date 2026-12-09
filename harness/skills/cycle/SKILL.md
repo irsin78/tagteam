@@ -23,8 +23,8 @@ Read `vcs.md` (same folder) at mission start; on isolation, return checks, commi
 - Codex: tell the user in one line that commits, branches, worktrees and `run.py` workers (other vendors,
   reviews) each ask for approval of an escalated command, and roughly how many the mission needs
   (hosts.md, Codex notes 9). A commit refused after verification leaves the unit verified but not
-  committed. A refused worker or review launch leaves the unit incomplete: every change needs its
-  cross-vendor review.
+  committed. A refused worker or review launch leaves the unit incomplete when its tier needs that
+  review (AGENTS.md section 4).
 - agy: use it as the orchestrator only interactively, with the Orchestrator model. It has more than one id
   (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`): pass the id of your own conversation, and no
   effort. In `.tagteam/agy-models.jsonl` read the most recent non-executor line for your `cid` (the
@@ -142,6 +142,14 @@ latest message, not in edits to earlier context.
   cheaply. [fix: Fable's change summaries omitted small edits / remove when reports match diffs across a mission without misses]
 - Unexpected files, control-plane edits or a moved HEAD: stop that unit and inspect history
   before any recovery. Never reset blindly or revert unrelated work.
+- A subagent or session worker gets no control-plane check from the launcher (a `run` worker does). Run
+  `run.py --control-mark` while no such worker is out, then open them, and run `run.py --control-check` on each
+  return: exit 14 lists what changed since the mark, machine-local hook and setting files included. Treat it as a
+  control-plane edit (above) by one of the workers out since the mark, unless the change is your own or the
+  host's (an "always allow" approval). There is one mark per state folder: never mark again while a worker is
+  still out (the new mark would hide its edits); mark again only when all have returned. A WARNING line or exit
+  2 means the check is incomplete: look at those paths yourself. The mark covers one checkout: give both
+  commands the same `--cwd`, and check a worker in another worktree by its own diff instead.
 - The model a worker really ran on: `run.py` prints `ACTUAL_MODEL`; a Codex subagent's is in
   `<state folder>/agents.jsonl`. If it differs from the route, redo the unit through `run`.
 - A `run` worker's report can be fetched again: the id is in the first line, `RUN <id> started`; `run.py --status
@@ -151,30 +159,34 @@ latest message, not in edits to earlier context.
   anything larger goes back to the same worker with the delta only.
 - Update status.md.
 
-## 6. Verification and cross-vendor review (AGENTS.md section 4)
+## 6. Verification and review (AGENTS.md section 4)
 
-- Every unit gets a review by another maker at the author's grade (router `--role review` with that grade; never a higher one up front).
+- Tier 0: no model review; the affected checks and the comparison of section 5, and one line in status.md saying why the
+  unit is Tier 0. When unsure, the higher tier.
+- Tier 1 and 2: a review by another maker at the author's grade (router `--role review` with that grade; never a higher one up front).
   The orchestrator's own change (a direct fix, mission records) is reviewed at that change's difficulty, the grade a worker
-  would have been routed at: pass `--author-vendor <the maker of your model> --grade <grade>`, not your own model and effort, on every host;
-  the tier sets when and how deep: Tier 1 when the unit returns, Tier 2 twice (review,
-  fixes, second review) before anything builds on it, Tier 0 batched at a cut point.
+  would have been routed at: pass `--author-vendor <the maker of your model> --grade <grade>`, not your own model and effort, on every host.
+  Tier 1: one review when the unit returns. Tier 2: before
+  anything builds on the unit; after a review with a blocker, fixes and another review, until a review has none.
+- Record every review in status.md: run id, reviewer model, blockers and should-fixes, how many were applied.
 - Cut points: before the next unit builds on a result, and before merging a branch. At
-  a cut point run the full test suite once and the batched Tier 0 review. Name the units
-  a review covers so a failure can be traced.
+  a cut point run the full test suite once. Name the units a review covers so a failure can be traced.
 - Give the reviewer: the acceptance question, the changed hunks, needed interfaces and
   the spec; not whole trees or logs.
-- On an agy host the comparison of section 5 may have been made by a weaker model: add to every review brief,
-  Tier 0 batches included, "compare the worker's CHANGED with the actual diff", naming the diff command of `vcs.md`.
+- On an agy host the comparison of section 5 may have been made by a weaker model: add to every review brief
+  "compare the worker's CHANGED with the actual diff", naming the diff command of `vcs.md`.
   The review starts from the author's grade, as on every host (the agy orchestrator's own change: hosts.md, agy notes 2).
 - A review run that ends `hooks_not_run` means no role record appeared, so the role guard may not have run. Use its
-  findings only if the run completed, `result.json` has `"git_check": "ok"` (not `partial`, `unavailable` or
-  `skipped`), and the report shows no `wrote_files`, `git_head_moved` or control-plane diagnostic; then record the
+  findings only if the run completed, `result.json` has `"model_match": true` and `"git_check": "ok"` (not `partial`, `unavailable` or
+  `skipped`), the report shows no `wrote_files`, `git_head_moved` or control-plane diagnostic, and it contains the
+  review itself, not a first line `REFUSED:`; then record the
   unit as reviewed without the guard in status.md. Otherwise ask the user to trust the project and its hooks in
   Codex and rerun the review before marking the unit reviewed.
-- Keep the next unit running while a batch is verified, when they share no files.
+- Keep the next unit running while a review or the full suite runs, when they share no files.
 - Send the findings back to the worker that wrote the change (it already has the context);
-  the orchestrator then checks the new diff. A blocker left after the last review of the
-  tier is reported as incomplete.
+  the orchestrator then checks the new diff (Tier 2: the next review does). A blocker still open after the fixes:
+  section 8, Failure. A finding you accept as a limit: record the decision (code comment or
+  document, and status.md); it no longer counts as a blocker.
 
 ## 7. Merge and commit
 
@@ -189,7 +201,7 @@ latest message, not in edits to earlier context.
   effort, or the next grade; AGENTS.md section 4, the user's consent first for grade S) and try once more; if that fails
   too, report the unit as blocked with evidence. Never raise a grade or effort before a run at the routed grade failed.
 - Exhaustion: the router records it and substitutes the same grade on another vendor;
-  say so in the notice line. If review independence cannot be kept, report incomplete.
+  say so in the notice line. If no reviewer of another maker is left, report the review as incomplete (Tier 1 and Tier 2 alike).
 - When the router's notice says "Not the host vendor (<vendor>): <cause>.", tell the user that cause before opening
   the worker.
 
@@ -217,5 +229,5 @@ reversible details yourself and continue. Waiting is not consent.
 
 ## 11. Finish
 
-When the acceptance criteria hold: run the final batch, commit, update status.md to done,
+When the acceptance criteria hold: run the full test suite and any review still due, commit, update status.md to done,
 and report to the user what was delivered, what was verified, and what is incomplete.

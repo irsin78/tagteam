@@ -23,7 +23,7 @@ install check are unavailable; the orchestrator tells the user so before trying 
 open a worker.
 When a unit matches the `about` of a task in `models.local.json` `tasks` (the session
 start lists them), route it with `--task <name>` instead of `--role`.
-A review needs `--author-vendor <vendor of the author>` and the author's grade
+A review needs `--author-vendor <maker of the author's model>` and the author's grade
 (`--grade <grade>`, or `--author-model` with `--author-effort`); the router refuses a
 review without it. Pass `--orchestrator-model`/`--orchestrator-effort` so the router
 knows what a session may inherit. Left empty, a session inherits the orchestrator's
@@ -89,8 +89,8 @@ Procedure: skill `cycle` (load it for any mission with more than one unit; files
    its path. The orchestrator checks it and sends units to implementation sessions.
 4. Independent units may run at once (no shared files, no waiting on each other).
 {{vcs:isolation}}
-5. Each return is checked against the actual diff; *batched verification* and
-   review run at chosen cut points; the orchestrator merges and commits.
+5. Each return is checked against the actual diff; reviews run as section 4 says per tier,
+   *batched verification* at chosen cut points; the orchestrator merges and commits.
 6. Repeat until the acceptance criteria hold, without the user relaying messages.
 
 ### Handoff
@@ -126,18 +126,18 @@ decide. Keep secrets and project progress out of common memory.
 
 ## 4. Verification
 
-Every change is reviewed by a model of another maker; no tier skips review. The tier sets how
-reviews are grouped and how deep they go (by consequence, not file count):
-- **Tier 0** - trivial, easily reverted: the affected checks; the review is batched,
-  several Tier 0 units in one review at the next cut point.
+The tier sets the review (by consequence, not file count; when unsure, the higher tier):
+- **Tier 0** - trivial, easily reverted: no model review; the affected checks and the
+  orchestrator's comparison of the report with the diff. status.md says in one line why the unit is Tier 0.
 - **Tier 1** - ordinary behavior change: the affected checks, diff inspection and one
-  review of the unit.
+  review by another maker.
 - **Tier 2** - possible irreversible loss, unauthorized external action, or weakened
-  protection: regression checks and two deep reviews: one, the fixes, then a second
-  review of the fixed result (another reviewer model when one is available).
+  protection: regression checks and one review by another maker. A blocker means
+  fixes and another review, repeated until a review has no blocker; a first review without a blocker is enough.
 
-Reviewers use a model of a different maker than the author at the author's grade (the router's pick for it); if none is
-available, report "no independent review - incomplete" and do not mark the unit done.
+Reviewers run at the author's grade (the router's pick for it). When the tier's reviewer is not available, report
+"no independent review - incomplete" and do not mark the unit done. Record every review in status.md: run id,
+reviewer model, number of blockers and should-fixes, number applied.
 
 Grades follow difficulty and rise only on failure. Route every unit at the grade its difficulty calls for (a review: the
 author's grade; a review of the orchestrator's own change: that change's difficulty, the grade a worker would have been
@@ -150,16 +150,17 @@ ask first, with the reason and the rough cost in one line, before a raise to gra
 is shared with the user's own work). The router's notice states every raise. A unit whose difficulty is S from the start
 needs no question: the notice line tells.
 Findings go back to the worker that wrote the change. After its fixes the orchestrator
-checks the new diff against the findings (Tier 2: the second review does this). A
-blocker left after the last review is reported as incomplete.
+checks the new diff against the findings (Tier 2: the next review does this). A blocker still
+open after the fixes follows the raise rule above; still open after that, the unit is reported as blocked. A finding the
+orchestrator accepts as a limit is recorded (code comment or document, and status.md) and no longer counts as a blocker.
 
 Timing: comparing a report with the actual files is cheap and happens on every
 return. A Tier 1 review runs when the unit returns, a Tier 2 review before anything
-builds on the unit, and the Tier 0 batch and the full test suite at cut points (before
+builds on the unit, and the full test suite at cut points (before
 other work builds on a result, and before a merge). Run the next unit while a review
 runs when they share no files. Record which units a review covers.
 
-Exactly one commit needs no cross-vendor review: the commit of a complete `tagteam-update` run, made alone, containing
+Besides Tier 0, exactly one commit needs no review: the commit of a complete `tagteam-update` run, made alone, containing
 only files the installer wrote (and the submodule pointer, if the checkout is a submodule of the project), after
 `install.py --check --host <host>` for every host the project uses exited 0 with no ERROR or FAILED line and with
 the `handler` and `hook commands` lines of that host `ok`, none `unverified` (`--live` is not required; WARN lines are
@@ -184,7 +185,7 @@ an update whose handler or hook-command check is unverified and every hand edit 
 | control plane | Files that run the harness itself: `.claude/`, `.codex/`, `.agents/`, AGENTS.md, CLAUDE.md |
 | session pool | Workers (sessions, or subagents on hosts where `hosts.md` says they can be reused by follow-up) opened for a phase, one model per role, reused by follow-up for later units |
 | exhaustion | A vendor temporarily unusable (usage limit, out of credit); the router substitutes the same grade |
-| batched verification | Expensive checks (full suite, cross-vendor review) run once over several units |
+| batched verification | Expensive checks (the full test suite) run once over several units at a cut point |
 | model-compensation rule | A rule that covers a model's repeated mistake; tagged `[fix: ...]` and removed when a newer model no longer needs it |
 
 Rules tagged `[fix: ...]` are model-compensation rules; list them with

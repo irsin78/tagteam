@@ -108,7 +108,7 @@ CLI subagents that can be resumed, and Codex subagents. `run.py` runs are one-sh
    `run.py` launch and test run. With `codex exec --approve-for-me` an automatic reviewer approves them; that is not the
    user's approval. If the commit of a verified unit is refused, report
    the unit as verified but not committed. If a worker or review launch through `run.py` is refused, the unit
-   is incomplete: every change needs its cross-vendor review. If the user's Codex rules (`rules/*.rules`) allow `git add`
+   is incomplete when its tier needs that review (AGENTS.md section 4). If the user's Codex rules (`rules/*.rules`) allow `git add`
    or `git commit`, those commands run without a prompt and outside the sandbox; the protection that is left is the
    tagteam hooks and `run.py`'s `git_head_moved` check (`install.py --check --host codex` warns when a rule allows
    `git commit` or `git push`). [host: codex-cli 0.169.0 Windows interactive (the rules case: 0.170.0),
