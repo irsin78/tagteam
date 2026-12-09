@@ -49,6 +49,18 @@ _ARG = r"""(?:"[^"]*"|'[^']*'|\S+)"""
 GIT_WRITE = re.compile(
     r"\b(?i:git(?:\.exe)?)[\"']?(?=\s)(?:\s+(?:-[Cc]\s+" + _ARG + r"|--[\w-]+(?:=" + _ARG + r")?|-\w+))*\s+(commit|push)\b"
 )
+# Perforce: workers may not run p4 submit, p4 shelve or p4 obliterate. Also an accident check. A word that
+# starts with "-" is an option when it follows a p4 word and is never itself taken as the executable.
+# Decided limits: an upper-case subcommand ("p4 SUBMIT") passes; quoted mentions ("echo 'p4 submit'"),
+# comments, here-document text and file names ("p4 edit p4 submit") are blocked as with git; an option's
+# argument named like one of the three ("p4 -c submit opened") is blocked; a
+# backslash-newline continuation, escapes only PowerShell or cmd.exe understand inside a word (backtick,
+# caret) and typographic quotes pass.
+P4_EXES = ("p4", "p4.exe")
+P4_WRITES = ("submit", "shelve", "obliterate")
+_P4_DEPTH = 3  # levels of command text inside a word (bash -lc "p4 submit") that are read
+_SHELL_ENDS = ";|&\n"
+_SHELL_SPLITS = "()`"  # end a word, not the command: $(p4 submit), `p4 submit`
 
 
 class Denied(Exception):
@@ -202,6 +214,128 @@ def shell_command(tool_input):
     if isinstance(cmd, list):
         cmd = " ".join(str(c) for c in cmd)
     return str(cmd or "")
+
+
+_PLAIN = re.compile(r"""[^\s;|&()`'"\\<>]+""")
+_DQ_PLAIN = re.compile(r'[^"\\]+')
+# a redirection operator; the leading descriptor digits are taken from the word before it. After >& or <&,
+# digits or "-" are a duplication only when the word ends there; otherwise the rest is a target (>&2.log)
+_REDIR = re.compile(r"&>>?|<<<|<<-?|<>|>>|>\||[<>]&(?:(?:\d+-?|-)(?![^\s;|&()`<>]))?|[<>]")
+_DUP = re.compile(r"[<>]&(?:\d+-?|-)$")
+
+
+def shell_words(text):
+    """The simple commands of a shell command string, each a list of words (value, literal, kind). A word is
+    a run of pieces: unquoted characters, a "..." or '...' part, or a backslash and one character (outside
+    single quotes). The value drops the quotes and resolves the backslashes; the literal keeps the
+    backslashes (a Windows path). An unterminated quote runs to the end. An unquoted redirection operator
+    (2>, >>, &>, <<<, 2>&1, <&-) is a word of its own: kind ">" when a target word follows, "&" for a
+    duplication, "" for every other word. One pass, no backtracking."""
+    commands, words, value, literal, in_word, start = [], [], [], [], False, 0
+    i, n = 0, len(text)
+    while i <= n:
+        c = text[i] if i < n else "\n"
+        if not in_word:
+            start = i
+        m = _PLAIN.match(text, i)
+        if m:
+            value.append(m.group()), literal.append(m.group())
+            in_word, i = True, m.end()
+        elif c in "<>" or (c == "&" and text.startswith(">", i + 1)):
+            if in_word and not text[start:i].isdigit():  # "2>x": the digits belong to the operator
+                words.append(("".join(value), "".join(literal), ""))
+            value, literal, in_word = [], [], False
+            m = _REDIR.match(text, i)
+            words.append(("", m.group(), "&" if _DUP.match(m.group()) else ">"))
+            i = m.end()
+        elif c == "'":
+            j = text.find("'", i + 1)
+            j = n if j < 0 else j
+            value.append(text[i + 1:j]), literal.append(text[i + 1:j])
+            in_word, i = True, min(j + 1, n)  # i == n ends the last word and command
+        elif c == '"':
+            i += 1
+            while i < n and text[i] != '"':
+                m = _DQ_PLAIN.match(text, i)
+                if m:
+                    value.append(m.group()), literal.append(m.group())
+                    i = m.end()
+                elif i + 1 < n and text[i + 1] in '"\\$`':  # a backslash escapes only these inside "..."
+                    value.append(text[i + 1]), literal.append(text[i:i + 2])
+                    i += 2
+                else:
+                    value.append("\\"), literal.append("\\")
+                    i += 1
+            in_word, i = True, min(i + 1, n)
+        elif c == "\\" and i + 1 < n and text[i + 1] != "\n":
+            value.append(text[i + 1]), literal.append(text[i:i + 2])
+            in_word, i = True, i + 2
+        elif c == "\\":
+            value.append(c), literal.append(c)
+            in_word, i = True, i + 1
+        else:  # whitespace, a command end or a word split
+            if in_word:
+                words.append(("".join(value), "".join(literal), ""))
+                value, literal, in_word = [], [], False
+            if c in _SHELL_ENDS and words:
+                commands.append(words)
+                words = []
+            i += 1
+    return commands
+
+
+def _is_p4(value, literal):
+    if value.startswith("-"):
+        return False
+    return any(re.split(r"[/\\]", form)[-1].lower() in P4_EXES for form in (value, literal))
+
+
+def _p4_write_in(words):
+    """Whether one simple command runs p4 submit/shelve/obliterate. One pass with a small state: outside,
+    "opt" after a p4 word or an option argument (an option or the subcommand comes next), "arg" after an
+    option (its argument, another option or the subcommand). A write name right after an option counts as
+    the subcommand (over-blocks "p4 -c submit opened"). Redirections and their targets are skipped."""
+    state, target = None, False
+    for value, literal, kind in words:
+        if target:
+            target = False
+        elif kind:
+            target = kind == ">"
+        elif state and value in P4_WRITES:
+            return True
+        elif state and value.startswith("-"):
+            state = "arg"
+        elif state == "arg" and not _is_p4(value, literal):
+            state = "opt"  # the option's argument
+        else:  # the subcommand ends the walk; a p4 word (re)starts it
+            state = "opt" if _is_p4(value, literal) else None
+    return False
+
+
+def _has_space(value):
+    return any(ch.isspace() for ch in value)
+
+
+def _p4_write_text(text, level=1):
+    for words in shell_words(text):
+        if _p4_write_in(words):
+            return True
+        if level < _P4_DEPTH and any(_p4_write_text(value, level + 1) for value, _, kind in words
+                                     if not kind and _has_space(value)):
+            return True
+    return False
+
+
+def p4_write(tool_input):
+    """Whether a shell command runs p4 submit, shelve or obliterate. A list command is one simple command
+    whose elements are its words as they are (never redirections); an element with whitespace is also read
+    as command text."""
+    cmd = tool_input.get("command", tool_input.get("cmd", ""))
+    if isinstance(cmd, list):
+        items = [str(c) for c in cmd]
+        return (_p4_write_in([(c, c, "") for c in items])
+                or any(_p4_write_text(c, 2) for c in items if _has_space(c)))
+    return _p4_write_text(shell_command(tool_input))
 
 
 _UNSET = object()
@@ -467,6 +601,8 @@ def on_pre_tool(payload, host, worker=None, why=None):
     # [role] Workers may not commit or push; the orchestrator integrates.
     if tool in shell_tools and worker and GIT_WRITE.search(shell_command(tool_input)):
         block("workers may not run git commit or git push")
+    if tool in shell_tools and worker and p4_write(tool_input):
+        block("workers may not run p4 submit, p4 shelve or p4 obliterate")
 
     # [role] Workers may not delegate again (subagents lose the Agent tool by definition).
     if tool in delegate_tools and worker:

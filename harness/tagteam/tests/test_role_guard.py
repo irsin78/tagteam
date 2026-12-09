@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 from unittest import mock
@@ -221,6 +222,94 @@ class RoleGuardTest(GuardCase):
     def test_orchestrator_may_commit(self):
         self.prompt("hello")
         self.assertEqual(self.tool("Bash", {"command": "git commit -m x"}).returncode, 0)
+
+    P4_REASON = "tagteam: workers may not run p4 submit, p4 shelve or p4 obliterate"
+    P4_REDIRECTIONS = (">out", "> out", "2>&1", "2>err.txt", "2> err.txt", "<in", "< in", ">>log", "<<EOF", "<<<word",
+                       ">|f", "&>f", "&>>f", ">&2", "<&-")
+    P4_DENIED = ("p4 submit -d x", "p4 shelve -c 12", "p4 obliterate //depot/x", "P4.EXE submit",
+                 r"C:\Perforce\p4.exe submit", r'"C:\Program Files\Perforce\p4.exe" submit -d "msg"',
+                 "p4 -c ws -p ssl:host:1666 -u bob submit", r'p4 -d "C:\a b" -H host -P tkt submit',
+                 "p4 -cws submit", "p4 -s submit", 'bash -lc "p4 submit -d x"',
+                 "p4 -x - submit", 'p4 "submit"', r"& 'C:\Program Files\Perforce\p4.exe' 'submit'",
+                 "p4 '-c' ws submit", """p4 "-c" "ws" 'shelve'""", "p4 --progress=never submit",
+                 'p4 --x="a b" submit', 'p4 -c"my ws" submit', "cd r && p4 -c ws submit",
+                 "p4 -c p4 submit", 'p4 -c "p4" shelve', r"p4 -c 'C:\p4.exe' submit", "p4 -p4 obliterate",
+                 'p4 -c "p4 x" submit',
+                 # a shell word built from quoted and unquoted pieces, and backslash escapes
+                 'p4 -d "/tmp/work space"/src submit', 'p4 "-c"myws submit', "p4 'sub'mit", r"p4 -d /tmp/a\&b submit",
+                 "p4 -p ssl:host:1666 submit", "p4\t-c\tws\tsubmit", "p4   -c  ws    shelve", "p4 \t -u  bob\t\tsubmit",
+                 'p4 submit -d "never closed', "p4 shelve 'never closed", "echo $(p4 submit)", "x=`p4 shelve -c 1`",
+                 # nesting at depth 2 and 3
+                 'bash -lc "p4 submit"', 'bash -lc "sh -c \'p4 submit\'"',
+                 # redirections are skipped (an escaped > is ordinary text: here the option's argument)
+                 "p4 submit >out", "p4 <in obliterate", r"p4 -d \> submit",
+                 # after >& digits are a duplication only at the end of the word; else the rest is a target
+                 "p4 >&2.log submit", "p4 2>&1x submit") + tuple(
+                    "p4 %s submit" % r for r in P4_REDIRECTIONS)
+    P4_ALLOWED = ("p4 opened", "p4 diff", "p4 reconcile -n", "p4 sync", "p4 revert //...", "p4 edit a.txt",
+                  "p4 add a.txt", "p4 unshelve -s 12", "p4 help submit", "p4 changes -u shelve", "p4v submit",
+                  "p4merge submit", "echo xp4 submit",
+                  # the subcommand belongs to another command
+                  "p4 -q; submit", "p4 -q | submit", "p4 -q && submit", "p4 -c ws;submit", "p4 -q\nsubmit",
+                  "p4 -c p4 opened", 'p4 -d "never closed submit',
+                  # a redirection after a harmless subcommand; quoted, ">" is the subcommand
+                  "p4 opened >out", "p4 diff 2>&1", "p4 -c ws opened > out.txt", "p4 opened > submit", 'p4 ">" submit',
+                  "p4 opened >&2.log",
+                  # nesting deeper than three levels is not read
+                  'bash -lc "sh -c \'zsh -c \\"p4 submit\\"\'"') + tuple(
+                    "p4 %s opened" % r for r in P4_REDIRECTIONS)
+    P4_LISTS = (["p4", "-d", "C:\\a b", "submit"], ["bash", "-lc", "p4 submit"], ["p4", "-c", "my ws", "shelve"],
+                ["p4", "-d", "C:\\a&b", "submit"])
+
+    def test_worker_denied_p4_submit_shelve_obliterate(self):
+        self.make_worker()
+        for cmd in self.P4_DENIED:
+            with self.subTest(host="claude", cmd=cmd):
+                r = self.tool("Bash", {"command": cmd})
+                self.assertEqual((r.returncode, r.stdout, r.stderr), (2, "", self.P4_REASON + "\n"))
+            with self.subTest(host="codex", cmd=cmd):
+                r = self.run_guard("PreToolUse", {"session_id": "s1", "tool_name": "exec_command",
+                                                  "tool_input": {"cmd": cmd}}, host="codex")
+                self.assert_codex_denied(r, "p4 submit, p4 shelve or p4 obliterate")
+        for cmd in self.P4_LISTS:
+            with self.subTest(host="codex", cmd=cmd):
+                r = self.run_guard("PreToolUse", {"session_id": "s1", "tool_name": "shell",
+                                                  "tool_input": {"command": cmd}}, host="codex")
+                self.assert_codex_denied(r, "p4 submit, p4 shelve or p4 obliterate")
+        # list elements: no splitting, never redirections, read as command text only with whitespace in them
+        for cmd in (["p4", "-d", "C:\\a b", "opened"], ["echo", "p4(submit)"], ["p4", ">out", "submit"]):
+            with self.subTest(host="codex", cmd=cmd):
+                self.assert_allowed(self.run_guard("PreToolUse", {"session_id": "s1", "tool_name": "shell",
+                                                                  "tool_input": {"command": cmd}}, host="codex"))
+
+    def test_worker_p4_reads_and_local_edits_judged_like_git_status(self):
+        self.make_worker()
+        for cmd in ("git status",) + self.P4_ALLOWED:
+            with self.subTest(host="claude", cmd=cmd):
+                self.assertEqual(self.tool("Bash", {"command": cmd}).returncode, 0)
+            with self.subTest(host="codex", cmd=cmd):
+                self.assert_allowed(self.run_guard("PreToolUse", {"session_id": "s1", "tool_name": "exec_command",
+                                                                  "tool_input": {"cmd": cmd}}, host="codex"))
+
+    def test_orchestrator_p4_judged_like_git(self):
+        self.prompt("hello")
+        for cmd in ("git status", "git commit -m x", "p4 opened", "p4 diff", "p4 submit -d x"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(self.tool("Bash", {"command": cmd}).returncode, 0)
+
+    def test_p4_check_takes_linear_time(self):
+        # quoted arguments containing " -x" once parsed two ways each; this ran for minutes
+        cmd = "p4 " + '-a "x -b" ' * 40 + "zzz"
+        self.make_worker()
+        self.assertEqual(self.tool("Bash", {"command": cmd}).returncode, 0)
+        # inputs that once took quadratic time (a rescan from every "p4"); the bound is generous
+        for cmd in ("p4 -a " * 2000 + "zzz", 'p4 -a "p4" ' * 1100 + "zzz", "p4 -a " * 2000 + "zzz; submit",
+                    "p4 " + '-a x"p4" ' * 5000 + "zzz", "p4 " + '-a "x -b" ' * 5000 + "zzz",
+                    'bash -lc "' + "p4 -a " * 5000 + 'zzz"', "echo " + "-x/p4 " * 16666 + "zzz"):
+            with self.subTest(cmd=cmd[:12], size=len(cmd)):
+                started = time.perf_counter()
+                self.assertFalse(role_guard.p4_write({"command": cmd}))
+                self.assertLess(time.perf_counter() - started, 0.25)
 
     def test_worker_denied_start_session_and_agent(self):
         self.make_worker()
@@ -1257,6 +1346,24 @@ class AgyGuardTest(GuardCase):
         self.agy("pre_invocation")
         self.assert_ask(self.agy("pre_tool_run_command", command="git commit -m x"))
         self.assert_ask(self.agy("pre_tool_run_command", command="git push"))
+
+    def test_worker_p4_submit_shelve_obliterate_denied_reads_ask(self):
+        self.agy("pre_invocation", lastUserInput="HARNESS ROLE: DELEGATE\nx")
+        for cmd in RoleGuardTest.P4_DENIED:
+            with self.subTest(cmd=cmd):
+                self.assert_deny(self.agy("pre_tool_run_command", command=cmd),
+                                 "p4 submit, p4 shelve or p4 obliterate")
+        for cmd in ("git status",) + RoleGuardTest.P4_ALLOWED:
+            with self.subTest(cmd=cmd):
+                self.assert_ask(self.agy("pre_tool_run_command", command=cmd))
+
+    def test_orchestrator_p4_judged_like_git(self):
+        self.agy("pre_invocation")
+        for git, p4 in (("git status", "p4 opened"), ("git status", "p4 diff"), ("git commit -m x", "p4 submit -d x")):
+            with self.subTest(git=git, p4=p4):
+                want = self.out(self.agy("pre_tool_run_command", command=git))
+                self.assertEqual(want, {"decision": "ask"})
+                self.assertEqual(self.out(self.agy("pre_tool_run_command", command=p4)), want)
 
     def test_worker_delegation_tools_denied_orchestrator_asks(self):
         for tool in ("invoke_subagent", "define_subagent", "run_workflow", "swarm"):
