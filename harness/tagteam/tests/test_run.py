@@ -864,7 +864,7 @@ class GitCheckTests(GitRepoBase):
             code, out, _ = self.go(vendor, "write_file", cwd=self.repo, extra=["--read-only"])
             self.assertEqual(code, 8, (vendor, out))
             self.assertIn("status=wrote_files", out)
-            self.assertIn("ERROR: a read-only run changed the work tree: ?? fake_written.txt", out)
+            self.assertIn("ERROR: the work tree changed during a read-only run (the worker, or another writer in this checkout): ?? fake_written.txt", out)
             os.remove(os.path.join(self.repo, "fake_written.txt"))
 
     def test_read_only_overwrite_of_an_already_untracked_file(self):
@@ -1692,7 +1692,7 @@ class ControlPlaneTests(GitRepoBase):
         code, out, _ = self.writes({".claude/x.txt": "1"}, extra=["--read-only"])
         self.assertEqual(code, 8, out)  # what `git status` shows is wrote_files, as before
         self.assertIn("status=wrote_files", out)
-        self.assertIn("ERROR: a read-only run changed the control plane (.claude/x.txt)", out)
+        self.assertIn("ERROR: the control plane changed during a read-only run (.claude/x.txt)", out)
         self.assertNotIn("control_plane_changed", out)
 
     def test_setting_files_only_warn(self):
@@ -2385,7 +2385,7 @@ class RefusedTests(GitRepoBase):
         os.environ["FAKE_WRITE"] = json.dumps({"fake_written.txt": "x"})
         code, out, _ = self.say("REFUSED: x", extra=["--read-only"])
         self.assertEqual(code, 12, out)  # refused (12) before wrote_files (8)
-        self.assertIn("ERROR: a read-only run changed the work tree", out)
+        self.assertIn("ERROR: the work tree changed during a read-only run", out)
 
 
 if __name__ == "__main__":

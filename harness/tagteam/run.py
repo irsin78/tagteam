@@ -624,7 +624,7 @@ def git_compare(before, after, read_only):
             shown += ["submodule %s" % path for path in sorted(prior.keys() ^ later.keys()) if path not in listed]
         if shown:
             flags.add("wrote_files")
-            lines.append("ERROR: a read-only run changed the work tree: %s%s"
+            lines.append("ERROR: the work tree changed during a read-only run (the worker, or another writer in this checkout): %s%s"
                          % (", ".join(shown[:5]), " (+%d more)" % (len(shown) - 5) if len(shown) > 5 else ""))
     return flags, lines
 
@@ -724,7 +724,7 @@ def control_compare(before, after, main_before, main_after, read_only, wrote_fil
                      ".agents/, AGENTS.md or CLAUDE.md (this worker or another process in this checkout)"
                      % show(sorted(plain + hooks)))
     elif plain:
-        lines.append("%s: a read-only run changed the control plane (%s)" % ("ERROR" if wrote_files else "WARNING", show(plain)))
+        lines.append("%s: the control plane changed during a read-only run (%s)" % ("ERROR" if wrote_files else "WARNING", show(plain)))
     warn = settings + (hooks if read_only else [])
     if warn:
         lines.append('WARNING: %s changed during the run; the host (an "always allow" approval) or the model collector '

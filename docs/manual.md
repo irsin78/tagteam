@@ -893,7 +893,7 @@ the name after `RUN` in the first line, and the lookup works from any folder of 
 | 5 | `timeout` | timeout |
 | 6 | `no_output` | the CLI exited cleanly with an empty answer (the report names any tools the CLI denied in headless mode); also `--status`/`--wait` on a run that ended without a report |
 | 7 | `git_head_moved` | git HEAD or branch moved during the run |
-| 8 | `wrote_files` | a read-only run changed the work tree |
+| 8 | `wrote_files` | the work tree changed during a read-only run (the worker, or another writer in the checkout) |
 | 9 | (`running`) | `--status`/`--wait`: the run has not reported yet; `--running`: a run may still be going |
 | 10 | `control_plane_changed` | a write run changed the control plane (below) |
 | 11 | `hooks_not_run` | a Codex worker's hooks wrote no role record (below) |
@@ -1050,7 +1050,7 @@ that folder and is made absolute once at the start of a run.
 | Router exit 3 or 4 | no vendor other than the author's can review at that grade (3), or no usable model (4) | start a review elsewhere or report it incomplete (3); check `plans`, `enabled`, `available`, `exhausted.json` (4); the result's `reason` names an inferred plan (`plan_inferred_free:google`) |
 | Notice says "Check orchestrator cap" | router was not told the orchestrator's model or effort | pass `--orchestrator-model` and `--orchestrator-effort` |
 | Launcher `model_mismatch` (4) | CLI used another model, or the model line was not found | read `runs/<id>/stderr.txt` and `cmd.json`; do not use the output as if it came from the requested model |
-| Launcher `exhausted` (3), `git_head_moved` (7), `wrote_files` (8) | usage limit; a worker committed; a read-only run wrote | wait for `until` or let the router use a stand-in or another vendor; read the `ERROR:` line and review the diff (section 7) |
+| Launcher `exhausted` (3), `git_head_moved` (7), `wrote_files` (8) | usage limit; a worker committed; the work tree changed during a read-only run (the worker, or another writer in the checkout) | wait for `until` or let the router use a stand-in or another vendor; read the `ERROR:` line and review the diff (section 7) |
 | Launcher `control_plane_changed` (10) | a write run changed `.claude/`, `.codex/`, `.agents/`, `AGENTS.md`, `CLAUDE.md` or a hook file (the worker, or another process in the checkout) | read the `ERROR:` line; check `git status` and `git diff` of those paths, restore what is wrong (section 9.1), and do not edit them while a worker runs |
 | Launcher `refused` (12) | the worker answered `REFUSED: <reason>`: for example a hook or the sandbox blocked every tool, or the brief asked for something outside its limits | read the reason in the `ERROR:` line; fix the cause (a broken guard: `install.py --check`) or the brief, then run it again |
 | Launcher `hooks_not_run` (11) | a Codex worker's hooks wrote no role record: usually the project or its hooks are not trusted; or the hooks ran and could not write it (state folder) | run `codex` once in the project, trust it, then the hooks (`/hooks`, section 1.2); `install.py <project dir> --check --host codex --live`; review what the worker changed |
@@ -1082,7 +1082,7 @@ itself fails open: an internal error prints a warning and allows the action.
 Some rules exist only to correct one model's repeated mistake. Each ends with `[fix: <reason> / remove when <condition>]`.
 List them with:
 
-    grep -rn "\[fix:" AGENTS.md .claude .codex
+    grep -rn "\[fix:" AGENTS.md .claude .codex .agents
 
 After a model change, check each against its removal condition and delete the rule when the new model no longer needs it.
 Rules without the tag are harness structure and stay. Handling and rationale:
