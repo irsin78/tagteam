@@ -77,8 +77,26 @@ a worker's report, measured 2026-11-17 / re-test after a host update]
   be added later by message. A Codex subagent is a worker by its `agent_id`; put the line in
   its brief anyway, and spawn it with `fork_turns: "none"` so it does not inherit the
   orchestrator's conversation.
-- Where running workers stop when the orchestrator's turn ends (Codex, hosts.md Codex notes 5),
-  wait for them before ending the turn.
+- Waiting depends on the host. Codex: subagents still running are interrupted when the orchestrator's turn
+  ends (measured in `codex exec`, hosts.md Codex notes 5), so wait for them with `wait_agent` before ending
+  the turn; let a `run` worker's command finish before ending the turn (whether it survives the end of a
+  turn is unconfirmed). agy: never end the turn without the result (the last bullet of this section).
+  Claude Code: a worker's report or completion notice also arrives after the turn has ended and starts a
+  new turn (hosts.md Claude notes 5), so do not hold the turn open to wait:
+  - Open so the call returns at once: a `run` worker as a background command of the shell tool, a subagent
+    in the background where the tool offers that.
+  - While workers run, do what does not depend on them: another unit with no shared files, checking a
+    returned unit, a review.
+  - When only waiting is left, record in status.md what is running (the worker; for a `run` worker its run
+    id from the first output line, `RUN <id> started run_dir=...`), tell the user in one line what is
+    running and what happens when it returns, and end the turn. Never pass the time with sleep or poll
+    calls or repeated `run.py --wait` / `--status`.
+  - On a user turn that arrives while workers run, answer the user first, then check once, not in a loop:
+    each run id recorded in status.md with `run.py --status <id>` (it prints the report, or `running`),
+    and the host's worker list for subagents.
+  - A run is kept in the state folder of its `--cwd` (else of the folder it was launched from), and
+    `run.py --status` looks in the state folder of the folder it is called from: call it from the same
+    repository (a linked worktree shares the main checkout's state folder; `run_dir` shows the place).
 - Writers that run at the same time share the main checkout when their files do not overlap
   and their checks do not read each other's half-done files. Give a writer its own git
   worktree and branch only when that is not so, when a read-only review runs alongside, or
@@ -96,7 +114,7 @@ a worker's report, measured 2026-11-17 / re-test after a host update]
   carrying a long, mostly unrelated history: after a long idle time a cache miss can make a large history more
   expensive to process, and compaction can omit details the next unit needs. The launch and refusal rules above
   apply to that new worker.
-- A `run` worker may outlast the shell's wait. agy hands a command to the background after about ten seconds and
+- On agy a `run` worker may outlast the shell's wait. agy hands a command to the background after about ten seconds and
   delivers its output as a completion notice when it ends; wait for that notice, or call `run.py --wait <id>`
   (within nine seconds; exit 9 means still running) and repeat. Never end the turn without the result.
   [host: agy 1.5.10, measured 2026-11-18 / re-test after an agy update]
@@ -124,7 +142,8 @@ latest message, not in edits to earlier context.
 - The model a worker really ran on: `run.py` prints `ACTUAL_MODEL`; a Codex subagent's is in
   `<state folder>/agents.jsonl`. If it differs from the route, redo the unit through `run`.
 - A `run` worker's report can be fetched again: the id is in the first line, `RUN <id> started`; `run.py --status
-  <id>` prints the stored report and the launcher's exit code.
+  <id>` prints the stored report and the launcher's exit code. A `run` worker started in the background is read
+  that way, not from the text of its completion notice.
 - Small finishing touches the orchestrator may do itself (AGENTS.md section 2 exception);
   anything larger goes back to the same worker with the delta only.
 - Update status.md.
@@ -189,8 +208,8 @@ reversible details yourself and continue. Waiting is not consent.
    shows no earlier subagents; use the recorded `task_name`s. [host: codex-cli 0.170.0 exec resume,
    measured 2026-11-19 / re-test after a Codex update] Interactive Codex: unconfirmed.
 3. For each running or returned unit, check the actual files before trusting the record. A `run` worker that
-   was still running: `run.py --status <id>` (the id is in status.md or in the folder names under `<state
-   folder>/runs/`).
+   was still running, or whose completion notice never arrived: `run.py --running`, then `run.py --status <id>`
+   (the id is in status.md or in the folder names under `<state folder>/runs/`).
 4. Correct status.md, then continue with the next unit. Compact or replace the
    orchestrator session only when its context is stale or full, not at every phase.
 

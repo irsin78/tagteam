@@ -27,10 +27,10 @@ The first line `run.py` prints is `RUN <id> started run_dir=...`; the run's logs
 |---|---|---|---|---|
 | Open | `start_session` | `Agent` (definition), else `run.py` | `spawn_agent` (definition, or `default` with `model` and `reasoning_effort`); another vendor through `run.py` with escalation | `run.py` only, started with the orchestrator's `run_command` (`BypassSandbox: true` when the sandbox blocks `run.py`; each command may ask the user to approve; agy notes 2, 8) |
 | Follow-up | `SendMessage` | resume the subagent | `followup_task` (starts a new turn of an idle worker); `send_message` only queues text and starts no turn | none: one-shot runs; relaunch with a fresh brief (routing policy) |
-| Progress | sidebar | not visible until it returns | `list_agents` (`running`, or `completed` with the last answer); `wait_agent` (10 s to 1 h) | `RUN <id> started` line and its run folder; `run.py --status <id>` |
-| Wait | the worker's report arrives as a message | the call returns | `wait_agent` before ending the turn (Codex notes 5) | the completion notice agy sends when its background command ends, or `run.py --wait <id>` (agy notes 3) |
+| Progress | sidebar | not visible until it ends; a run: `RUN <id> started` line and `run.py --status <id>` | `list_agents` (`running`, or `completed` with the last answer); `wait_agent` (10 s to 1 h) | `RUN <id> started` line and its run folder; `run.py --status <id>` |
+| Wait | the worker's report arrives as a message | in the foreground the call returns; started in the background: the completion notice starts a new turn (a subagent's report arrives as a message; a run: `run.py --status <id>`; Claude notes 5) | `wait_agent` before ending the turn (Codex notes 5) | the completion notice agy sends when its background command ends, or `run.py --wait <id>` (agy notes 3) |
 | Stop | stop the session | - | `interrupt_agent` | `run.py` ends the worker when the `--timeout` given at launch has passed; to stop earlier, end the `run.py` process by hand |
-| Later turns | automatic turns: try `start_session`; if refused, reuse the pool (Claude notes 1) | - | resumed turns can spawn and follow up (Codex notes 6); an interactive turn started by a finishing subagent: not observed (notes 5) | unconfirmed (agy notes 8) |
+| Later turns | automatic turns: try `start_session`; if refused, reuse the pool (Claude notes 1) | a turn started by a completion notice opens workers with `Agent` and `run.py` as usual (Claude notes 5) | resumed turns can spawn and follow up (Codex notes 6); an interactive turn started by a finishing subagent: not observed (notes 5) | unconfirmed (agy notes 8) |
 | Parallel writers | a worktree per session when needed | same | a subagent works in the orchestrator's workspace; give it a worktree inside the workspace in the brief, or use `run.py --cwd <worktree>` with escalation (unconfirmed) | `run.py --cwd <worktree>`; the launcher copies the `tagteam` hooks into it (agy notes 4) |
 | Commit, branch, worktree | as usual | as usual | escalation request (Codex notes 9) | ordinary commands, or `BypassSandbox: true` when the sandbox blocks `.git`; each may ask the user to approve (agy notes 8) |
 | Read-only review | `run.py --read-only` or a session | `run.py --read-only` | `run.py --read-only` with escalation (Codex notes 4) | `run.py --read-only` (`BypassSandbox: true` when the sandbox blocks `run.py`, agy notes 8) |
@@ -50,6 +50,11 @@ CLI subagents that can be resumed, and Codex subagents. `run.py` runs are one-sh
    always rejected. `run.py` launches are not checked by this hook.
 4. Claude Code loads AGENTS.md through the line `@AGENTS.md` in CLAUDE.md. `install.py --check --host claude` covers
    both Claude Code desktop and the CLI.
+5. A shell command started in the background and a subagent started in the background return at once. When each
+   ends, the orchestrator gets a completion notice (the subagent's report arrives as a message), also after its turn
+   has ended, and that starts a new turn. On the CLI such a turn opens workers with `Agent` and `run.py` as usual (a
+   review run was started from a turn a subagent's report had started); on Claude Code desktop it is under note 1.
+   [host: Claude Code CLI 2.1.340 Windows, measured 2026-12-09 / re-test after a host update]
 
 ## Codex notes
 
