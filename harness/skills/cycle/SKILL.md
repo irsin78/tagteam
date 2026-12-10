@@ -90,18 +90,27 @@ a worker's report, measured 2026-11-17 / re-test after a host update]
   worker survives is unconfirmed).
   agy: never end the turn without the result (the last bullet of this section).
   Claude Code: a worker's report or completion notice also arrives after the turn has ended and starts a
-  new turn (hosts.md Claude notes 5), so do not hold the turn open to wait:
+  new turn (hosts.md Claude notes 5), so do not hold the turn open to wait (AGENTS.md section 3). The same
+  holds for every command started in the background, such as a build or a test run. Claude notes 5 names the
+  client and the kinds of launch the notice was measured for; for any other, end the turn all the same and tell
+  the user in one line that a message from them continues the work:
   - Open so the call returns at once: a `run` worker as a background command of the shell tool, a subagent
-    in the background where the tool offers that.
-  - While workers run, do what does not depend on them: another unit with no shared files, checking a
+    in the background where the tool offers that; any other command expected to take longer than about a
+    minute (a build, a test run) as a background command too. A shorter one may run in the foreground; if
+    it comes back still running, do not wait for it either.
+  - While workers or background commands run, do what does not depend on them: another unit with no shared files, checking a
     returned unit, a review.
   - When only waiting is left, record in status.md what is running (the worker; for a `run` worker its run
-    id from the first output line, `RUN <id> started run_dir=...`), tell the user in one line what is
-    running and what happens when it returns, and end the turn. Never pass the time with sleep or poll
-    calls or repeated `run.py --wait` / `--status`.
+    id from the first output line, `RUN <id> started run_dir=...`; for another background command its task
+    id and output file), tell the user in one line what is
+    running and what happens when it returns, and end the turn. No tool call and no script blocks on
+    what runs, even if the same call also does other work: no sleep loop (also inside one script), no
+    repeated reading of a log or output file, no polling of the worker list, no repeated `run.py --wait` /
+    `--status`, no awaiting a long command in the foreground, even if the host's own tool guidance recommends
+    waiting inside a script. Ending the turn here is not stopping the work: the completion notice resumes it.
   - On a user turn that arrives while workers run, answer the user first, then check once, not in a loop:
     each run id recorded in status.md with `run.py --status <id>` (it prints the report, or `running`),
-    and the host's worker list for subagents.
+    and the host's worker list for subagents; a background build or test run by one read of its output file.
   - A run is kept in the state folder of its `--cwd` (else of the folder it was launched from), and
     `run.py --status` looks in the state folder of the folder it is called from: call it from the same
     repository (a linked worktree shares the main checkout's state folder; `run_dir` shows the place).

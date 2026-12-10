@@ -93,6 +93,18 @@ Procedure: skill `cycle` (load it for any mission with more than one unit; files
    *batched verification* at chosen cut points; the orchestrator merges and commits.
 6. Repeat until the acceptance criteria hold, without the user relaying messages.
 
+On Claude Code the orchestrator does not wait inside a turn for anything it started in the
+background (a worker, a build, a test run). No tool call and no script blocks on it, even if the
+same call also does other work: no sleep loop, no repeated reading of a log or output file, no
+polling of the worker list, no awaiting a long command in the foreground, even if the host's own
+tool guidance recommends waiting inside a script. A command expected to end within about a minute
+may run in the foreground; a longer one starts in the background, and one that comes back still
+running is not waited for either. When only waiting is left, record what runs in status.md and end
+the turn: the completion notice starts the next one, so this is not stopping the work. Where
+`hosts.md` does not record that notice as measured for the client and the kind of launch, also tell
+the user that a message from them continues the work. On a user turn, one check of what runs is
+fine. The other hosts wait differently: skill `cycle`, section 3. [fix: a Fable orchestrator kept sleep loops in scripts after reading the wait rule / remove when a mission with background workers shows no in-turn wait loop]
+
 ### Handoff
 
 Update the current mission's `status.md` when decisions, verification results, or
