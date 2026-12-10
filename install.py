@@ -88,6 +88,7 @@ def put(rep, target, rel, data, *, keep_existing=False, note=""):
 
 GUARD_REL = ".claude/tagteam/role_guard.py"
 STATE_REL = ".claude/tagteam/state.py"
+SESSION_ENV_REL = ".claude/tagteam/session_env.py"
 
 
 def map_strings(v, fn):
@@ -1612,6 +1613,7 @@ def smoke_test(target):
     with tempfile.TemporaryDirectory() as state:
         env = {k: v for k, v in os.environ.items() if k != "HARNESS_DELEGATE_RUN"}
         env["TAGTEAM_STATE_DIR"] = state
+        env["CLAUDE_CONFIG_DIR"] = str(Path(state) / "claude-config")  # never this machine's real one
         env["PYTHONDONTWRITEBYTECODE"] = "1"  # the installed guard imports state.py; leave no __pycache__
 
         def run(event, payload):
@@ -1877,11 +1879,15 @@ def matcher_hits(matcher, tool):
         return False
 
 
+ENV_FILE_LINES = b"".join(b"export TAGTEAM_CHECK_%d='%s'\n" % (n, b"x" * 60) for n in range(3))
+
+
 def hook_command_test(target):
     """(failures, unverified reason): run the installed settings.json hook commands as written, in the shell Claude
     Code uses, with this PATH (so the interpreter the command picks is the one that gets tested) and within the
     hook's own timeout (a hook that overruns it is not enforced). A PreToolUse hook whose matcher does not select
-    the tested tool is a failure: Claude Code would never call it for that tool."""
+    the tested tool is a failure: Claude Code would never call it for that tool. The SessionStart and UserPromptSubmit
+    commands must also trim a session env file full of duplicates, in a temporary CLAUDE_CONFIG_DIR."""
     pre = settings_guard_hooks(target, "PreToolUse")
     if not pre:
         return [], "no tagteam PreToolUse command in .claude/settings.json"
@@ -1891,7 +1897,11 @@ def hook_command_test(target):
     fails = []
     with tempfile.TemporaryDirectory() as state:
         env = {k: v for k, v in os.environ.items() if k != "HARNESS_DELEGATE_RUN"}
-        env.update(TAGTEAM_STATE_DIR=state, PYTHONDONTWRITEBYTECODE="1", CLAUDE_PROJECT_DIR=str(target))
+        config = Path(state) / "claude-config"  # never this machine's real one
+        env_file = config / "session-env" / "hook-smoke" / "x.sh"
+        env_file.parent.mkdir(parents=True)
+        env.update(TAGTEAM_STATE_DIR=state, PYTHONDONTWRITEBYTECODE="1", CLAUDE_PROJECT_DIR=str(target),
+                   CLAUDE_CONFIG_DIR=str(config))
 
         def run(name, command, timeout, payload, want, worker=False, expect_out=None):
             e = dict(env, HARNESS_DELEGATE_RUN="1") if worker else env
@@ -1926,9 +1936,15 @@ def hook_command_test(target):
             run("PreToolUse git status", command, timeout, dict(base, tool_input={"command": "git status"}), 0, worker=True)
         for event, marker in (("SessionStart", "TAGTEAM:"), ("UserPromptSubmit", None)):
             for _, timeout, command in settings_guard_hooks(target, event):
+                env_file.write_bytes(ENV_FILE_LINES * 25)  # over session_env.LIMIT
+                before = len(fails)
                 run(event, command, timeout,
                     {"session_id": "hook-smoke", "hook_event_name": event, "prompt": "hello", "cwd": str(target)},
                     0, expect_out=marker)
+                if len(fails) == before and env_file.read_bytes() != ENV_FILE_LINES:  # the command ran, the trim did not
+                    why = "" if (target / SESSION_ENV_REL).is_file() else f" ({SESSION_ENV_REL} is missing)"
+                    fails.append(f"hook command '{event}': a session env file full of duplicate lines was not trimmed{why}; "
+                                 "run install.py --update")
     return fails, None
 
 

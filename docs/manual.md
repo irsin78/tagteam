@@ -133,7 +133,8 @@ a failure ends with `check: FAILED` (exit code 1), otherwise `check: ok`.
   Claude: `start_session` without model (denied), a worker `git commit` (denied), a worker `git status` (allowed); it also
   runs **hook commands**: each tagteam command of `.claude/settings.json`, exactly as written, in the shell Claude Code uses
   (`sh`; Git Bash on Windows) with your PATH, from the project folder, within the hook's timeout. A command that finds no
-  Python, or does not answer in time, is a failure: the guard would be off without a word.
+  Python, or does not answer in time, is a failure: the guard would be off without a word. The session start and prompt commands
+  must also trim a session env file full of duplicates (section 6), in a temporary `CLAUDE_CONFIG_DIR`.
   Codex: `spawn_agent` by a worker, without model and effort, or with them for a custom agent; a subagent `git commit`; a
   worker `apply_patch` on `AGENTS.md` (all denied); `git status` and a plain custom-agent spawn (allowed).
   agy: fake agy payloads through the installed guard, each of which must answer one JSON object with exit 0: a worker's
@@ -711,6 +712,16 @@ empty input (an agy subagent starts that way) and `HARNESS_DELEGATE_RUN=1`; anyt
 slash command such as `/plan ` is ignored when looking for the marker, on every host. The role `unresolved` (agy only) means
 the first decision was lost or the record is unreadable; protected calls then get a worker's rules and the reason says so.
 
+**Session env files (Claude Code only).** At session start and on every prompt the hook also looks at this session's files
+`<config>/session-env/<session id>/*.sh` (`<config>` is `CLAUDE_CONFIG_DIR`, else `~/.claude`), to which another hook may
+append the same `export` lines again and again. A file over 4096 bytes (tagteam's own threshold) is rewritten with the last
+value per variable, but only when every line is a plain one-line `export NAME=<literal>`; with anything else in it (a
+blank line, a comment, `$`, a backtick, a multi-line value) it stays as it is, and the session start prints a warning with its
+size and reason, and its name when it has Claude Code's own form (`sessionstart-hook-4.sh`). Skipped without a
+message: links, hard-linked and read-only files, files over 1 MiB, and anything past the first 32 files by name. After a trim one line `tagteam: session env file trimmed ...` appears. In the
+measurement trimming did not help a process that already refused Bash commands; closing the session and reopening it
+(`claude --resume`) did ([windows.md](platform/windows.md#git-bash)).
+
 If a session was recorded with the wrong role (for example an orchestrator whose first prompt quoted the marker line),
 delete `sessions/<id>.json` in the state folder and restart that session; otherwise the role is fixed. On agy, delete the
 record and start a new conversation (section 1.3).
@@ -1056,6 +1067,7 @@ that folder and is made absolute once at the start of a run.
 | Launcher `hooks_not_run` (11) | a Codex worker's hooks wrote no role record: usually the project or its hooks are not trusted; or the hooks ran and could not write it (state folder) | run `codex` once in the project, trust it, then the hooks (`/hooks`, section 1.2); `install.py <project dir> --check --host codex --live`; review what the worker changed |
 | Automatic turn cannot open a session | host limit | open it on your next turn, or reuse a pool session by message |
 | `tagteam: python3/python not found on PATH; tool calls are blocked ...` | no working Python for the Claude hooks | install Python 3.9+ (`python3`, on Windows `python`); a Windows Store stub does not count |
+| `Claude Code did not run this command: the set-up that it runs before each command takes up nearly all that the shell on Windows accepts` | a session env file grew too large (section 6) | close the session and reopen it with `claude --resume`; if it is still refused, see [windows.md](platform/windows.md#git-bash) |
 | `install.py` ends `.claude/settings.json: ... nothing was written` (exit 1) | the file is unreadable, not valid JSON, not the expected shape, read-only, or a link or hard-linked file | fix the file as the message says (a link: replace it with a plain copy); run again; nothing else was changed |
 | `.claude/settings.json` lost a hook of yours, or got one you did not expect | the installer took out a handler it took for tagteam's (a command that is exactly a guard call), or another tool edited the file | the `backup` line of the run names the original in `.tagteam/backups/`; copy your handler back and report a wrong match; `git diff .claude/settings.json` shows the change |
 | `tagteam-update` stops: `run.py --running` exits 9 or 13 | a launcher run is going, or a record or pid cannot be judged | wait for the run, or read the listed `runs/<id>`; a damaged or stale record that blocks forever is removed by hand (section 7) |

@@ -73,6 +73,7 @@ computes.
 | Rules | `AGENTS.md.template` | roles, cycle, verification, terms; `## Project policy` is project-owned |
 | Claude import | `CLAUDE.md.template` | `@AGENTS.md` |
 | Hook | `harness/tagteam/role_guard.py` | role record and denials (Claude settings, Codex hooks and agy hooks all call it, section 5.2) |
+| Session env trim | `harness/tagteam/session_env.py` | drops duplicated lines from Claude Code's session env files; called by the hook (section 5.2) |
 | agy hook wiring | `harness/agy/hooks.json` | the `tagteam` key of `.agents/hooks.json`, written by the installer with this machine's paths |
 | State | `harness/tagteam/state.py` | locates, creates and migrates the state folder; every script asks it |
 | Router | `harness/tagteam/route.py` | model, effort and launch method per role |
@@ -181,6 +182,14 @@ Windows and Linux; measured 2026-11-18 and 2026-11-19 / re-test after a host upd
   the hooks of one event in parallel and a deny wins; the guard only denies, so a project hook can neither lift its deny nor be
   lifted by it. A project hook that rewrites tool input is the one case where the guard may judge a different command than
   runs (section 10).
+- **Session env files are trimmed inside the guard.** A hook of an external plugin appends the same `export` lines to
+  Claude Code's session env file at every session start, without looking whether they are there, and Claude Code on Windows
+  refuses Bash commands once the file is too large for the command's length. tagteam cannot fix that plugin, so it drops the duplicates. This runs
+  in `role_guard.py` and not as a hook of its own in `settings.json`: the wiring and its merge stay as they are, and an installed
+  project gets it with the next update. It runs after the role record and fails open. It runs on every prompt as well as at session
+  start: a trim on a prompt took effect when it came before the first Bash call of the process (measured), and the plugin's hook may
+  append after the guard has looked at session start (not measured). The file belongs to the user and
+  lies outside the project, so any content that is not provably literal leaves it untouched.
 - **Updates are the user's act.** `tagteam-update` moves the checkout by fast-forward, installs, checks and commits, and runs
   only on request and never while `run.py --running` finds a run. Its commit is exempt from review only when
   the installer's own check passed on every host the project uses (AGENTS.md section 4). The session-start notice compares

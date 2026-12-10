@@ -19,6 +19,7 @@ from unittest import mock
 INSTALL = Path(__file__).resolve().parent.parent / "install.py"
 REAL_STATE = INSTALL.parent / "harness/tagteam/state.py"
 REAL_GUARD = INSTALL.parent / "harness/tagteam/role_guard.py"
+REAL_SESSION_ENV = INSTALL.parent / "harness/tagteam/session_env.py"
 REAL_PAYLOADS = INSTALL.parent / "harness/tagteam/tests/fixtures/codex_payloads.json"
 REAL_SETTINGS = INSTALL.parent / "harness/claude/settings.json"
 REAL_AGY_HOOKS = INSTALL.parent / "harness/agy/hooks.json"
@@ -94,6 +95,10 @@ STUB = '''import json, os, sys
 event = sys.argv[1]
 d = json.load(sys.stdin)
 state = os.path.join(os.environ["TAGTEAM_STATE_DIR"], d["session_id"] + ".json")
+if event in ("SessionStart", "UserPromptSubmit"):  # --check wants the session env file trimmed
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import session_env
+    session_env.trim_session(d["session_id"])
 if event == "SessionStart":
     print("TAGTEAM: stub")
     sys.exit(0)
@@ -165,6 +170,7 @@ def build_source(root, guard=STUB):
         "skills/s1/SKILL.md": "skill",
         "tagteam/role_guard.py": guard,
         "tagteam/state.py": REAL_STATE.read_text(encoding="utf-8"),
+        "tagteam/session_env.py": REAL_SESSION_ENV.read_text(encoding="utf-8"),
         "tagteam/models.json": "{}",
         "tagteam/route.py": "def read_model_override(cdir, models): return models\n",
         "tagteam/models_collect.py": FAKE_COLLECT,
@@ -1965,6 +1971,38 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("hook commands (claude): FAILED", out)
         self.assertIn("hook command 'PreToolUse worker git commit': expected exit 2, got 0", out)
+
+    def test_check_fails_when_a_hook_command_does_not_trim_the_session_env_file(self):
+        self.use_real_hooks()
+        self.run_install()
+        if not install.hook_shell():
+            self.skipTest("no sh / Git Bash")
+        real = self.dst.parent / "real-config"  # stands for the user's own config folder: the check must not touch it
+        mine = [real / "session-env" / sid / "x.sh" for sid in ("hook-smoke", "smoke-orch", "smoke-worker")]
+        for path in mine:
+            path.parent.mkdir(parents=True)
+            path.write_bytes(install.ENV_FILE_LINES * 25)
+        module = self.dst / install.SESSION_ENV_REL
+        self.assertTrue(module.is_file())
+        line = "hook command '%s': a session env file full of duplicate lines was not trimmed%s; run install.py --update"
+        events = ("SessionStart", "UserPromptSubmit")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(real)}):
+            code, out, _ = self.run_main("--check")
+            self.assertEqual(code, 0, out)
+            module.write_text("def trim_session(session_id, warn=False):\n    return []\n", encoding="utf-8")
+            self.assertEqual(install.hook_command_test(self.dst), ([line % (event, "") for event in events], None))
+            module.unlink()  # a project installed before the module existed
+            code, out, _ = self.run_main("--check")
+            self.assertEqual(code, 1, out)
+            self.assertIn("hook commands (claude): FAILED", out)
+            for event in events:
+                self.assertIn(line % (event, f" ({install.SESSION_ENV_REL} is missing)"), out)
+            self.run_install("--update")
+            self.assertEqual(module.read_text(encoding="utf-8"), REAL_SESSION_ENV.read_text(encoding="utf-8"))
+            code, out, _ = self.run_main("--check")
+            self.assertEqual(code, 0, out)
+        for path in mine:
+            self.assertEqual(path.read_bytes(), install.ENV_FILE_LINES * 25)
 
     def test_check_reports_a_hook_command_whose_interpreter_is_not_on_path(self):
         # MAC4: an old settings.json calls a bare `python`. The shell cannot find it (127), the host reads that as

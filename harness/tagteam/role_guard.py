@@ -389,8 +389,20 @@ def emit_context(event, context):
                            ensure_ascii=False)])
 
 
+def env_notices(payload, host, warn=False):
+    """Trim this session's Claude env files (session_env.py) and return the lines to show. Claude only, not for a
+    subagent. Fails open and silent: it must not change the exit code, the role record or the other output."""
+    if host != "claude" or payload.get("agent_id"):
+        return []
+    try:
+        import session_env
+        return session_env.trim_session(payload.get("session_id"), warn=warn)
+    except Exception:
+        return []
+
+
 def on_session_start(payload, host):
-    lines = session_start_lines(payload, host)
+    lines = session_start_lines(payload, host) + env_notices(payload, host, warn=True)
     if host in ("claude", "codex") and payload.get("source") == "resume" and role_of(payload) == "orchestrator":
         context = memory_context()
         if context:
@@ -554,15 +566,27 @@ def pin_notice():
 def on_prompt(payload, host):
     if payload.get("agent_id"):
         return  # a subagent's prompt must not write the root session's record (Codex shares session_id)
+    context = ""
+    try:
+        context = record_prompt(payload, host)
+    finally:  # after the role record, on every prompt, and also when the record failed
+        notices = env_notices(payload, host)
+        if context:  # one JSON object: a plain line next to it would break it
+            emit_context("UserPromptSubmit", "\n".join([*notices, context]))
+        elif notices:
+            emit_lines(notices)
+
+
+def record_prompt(payload, host):
+    """Record the role on the session's first prompt. Returns the memory block for a new orchestrator, else ""."""
     path = session_file(payload)
     if not path or os.path.exists(path):
-        return  # record once on the first prompt; never change it afterwards
+        return ""  # record once on the first prompt; never change it afterwards
     worker = os.environ.get("HARNESS_DELEGATE_RUN") == "1" or has_marker(payload.get("prompt") or "")
     created = create_record(path, "worker" if worker else "orchestrator", host)
     if created and not worker and host in ("claude", "codex"):
-        context = memory_context()
-        if context:
-            emit_context("UserPromptSubmit", context)
+        return memory_context()
+    return ""
 
 
 def on_pre_tool(payload, host, worker=None, why=None):

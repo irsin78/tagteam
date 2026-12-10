@@ -55,6 +55,15 @@ CLI subagents that can be resumed, and Codex subagents. `run.py` runs are one-sh
    has ended, and that starts a new turn. On the CLI such a turn opens workers with `Agent` and `run.py` as usual (a
    review run was started from a turn a subagent's report had started); on Claude Code desktop it is under note 1.
    [host: Claude Code CLI 2.1.340 Windows, measured 2026-12-09 / re-test after a host update]
+6. On Windows Claude Code refuses Bash commands when the session's env file (`session-env/<session id>/*.sh` in
+   the Claude config folder) is too large: with 7,000 bytes `echo ok` worked, with 7,200 it was refused. Just below
+   that only longer commands are refused, which looks intermittent. The tagteam hooks made no difference.
+   The prompt hook still runs in such a session. The role hook trims duplicated lines at session start and on
+   each prompt. In the measurement a trim before the first Bash call of the process worked; it did not help a
+   process that already refused, nor did the next prompt or `/compact`; reopening the session did. Tell the user
+   to close the session and reopen it (`claude --resume`).
+   Whether Claude Code ever reads the file again within a process is unknown. [host: Claude Code CLI 2.1.341
+   Windows, measured 2026-12-10 / re-test after a host update]
 
 ## Codex notes
 

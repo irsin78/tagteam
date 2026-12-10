@@ -4,7 +4,7 @@ Windows 11 is the platform the harness is developed on. This page lists the prob
 each. Items marked "unverified" or "unconfirmed" are not established. Commands are for
 PowerShell or `cmd` unless a Git Bash line says otherwise.
 
-Sections: Python (store alias, hook shell, console encoding) · Git Bash (argument conversion) · Codex (sandbox, `.git`,
+Sections: Python (store alias, hook shell, console encoding) · Git Bash (argument conversion, refused commands) · Codex (sandbox, `.git`,
 temporary folders, messaging, hook trust) · agy (modes, allow rules, hooks, waiting) · Credentials and push · Scheduled model
 check · Worktrees · Line endings.
 
@@ -27,6 +27,16 @@ check · Worktrees · Line endings.
 - **Argument conversion.** Git Bash rewrites arguments that start with `/` as paths, so `claude -p /model` or `schtasks
   /Query` receives a mangled argument. Prefix the command with `MSYS_NO_PATHCONV=1` (for example `MSYS_NO_PATHCONV=1
   schtasks /Query /TN <task name>`). The scripts in this harness call the CLIs directly from Python and are not affected.
+
+- **Bash commands are refused, all of them or only the longer ones.** Claude Code answers `Claude Code did not run this command: the set-up that it runs before
+  each command takes up nearly all that the shell on Windows accepts` when the session's env files
+  (`%USERPROFILE%\.claude\session-env\<session id>\*.sh`) are too large, for example because a plugin's hook appends the same
+  lines at every session start. The size of the files and the length of the command count together: with a file of 7,000
+  bytes `echo ok` worked and with 7,200 it was refused, and with 7,100 bytes a 9-character command always worked while
+  commands of 246 characters and more were always refused, which looks intermittent. Other machines and projects may
+  have another limit. The role hook trims duplicated lines ([manual section 6](../manual.md#6-the-role-hook)), but in the measurement Claude Code
+  kept what it had already read: close the session and reopen it with `claude --resume`. If the hook warned that it could not trim the file,
+  remove the repeated lines by hand first. [host: Claude Code CLI 2.1.341 Windows, measured 2026-12-10 / re-test after a host update]
 
 ## Codex
 
