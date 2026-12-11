@@ -45,9 +45,19 @@ Read `vcs.md` (same folder) at mission start; on isolation, return checks, commi
 
 - `docs/missions/<purpose>/intent.md`: problem, goal, scope, non-goals.
 - `docs/missions/<purpose>/spec.md`: observable behavior, units, acceptance criteria, verification.
-- `docs/missions/<purpose>/status.md`: written only by the orchestrator. One row per unit:
-  unit, worker session, model/effort, worktree/branch, state (queued, running, returned,
-  verified, committed, blocked), last commit. Update it on every state change.
+- `docs/missions/<purpose>/status.md`: written only by the orchestrator, updated on every state change. A new
+  orchestrator reads it whole, so it has two parts, in this order:
+  - **Current state**: the host; one row per open unit (unit, worker session, model/effort, worktree/branch, state
+    (queued, running, returned, verified, committed, blocked), reviews, last commit); what runs now, with its ids; open
+    decisions; the next step.
+  - **Summary of earlier work**: per finished phase or topic a few lines: what was done and the result, decisions with
+    their reason, accepted limits, what is still unverified, the last commit, and where the detail is. It must be enough to
+    continue without the detail.
+  Rewrite both parts in place; do not append a log. When a phase ends, or the file passes about 400 lines or 40 KB (a
+  judgement: the point to tidy up, not a cap), first write the summary, then move the finished entries unchanged to
+  `status-history-<YYYY-MM>.md` in the same folder. Never drop an open item, a user decision, an accepted limit or an
+  unverified result from status.md, even when it stays longer than that. The history file is only added to, and read
+  only where the summary points to it.
 - Design documents from the design session also go in this folder.
 - Small, low-impact changes may proceed on a spec confirmed in conversation, without files.
 
@@ -191,7 +201,10 @@ latest message, not in edits to earlier context.
   review itself, not a first line `REFUSED:`; then record the
   unit as reviewed without the guard in status.md. Otherwise ask the user to trust the project and its hooks in
   Codex and rerun the review before marking the unit reviewed.
-- Keep the next unit running while a review or the full suite runs, when they share no files.
+- Keep the next unit running while a review or the full suite runs, when they share no files. Mission records may be
+  updated while a read-only `run` worker runs in the same checkout: the report names them in a `WARNING` (the first five;
+  all of them: `mission_records_changed` in `result.json`), and you check that the edits are yours or your design worker's. Do not edit a document that is itself under review, and nothing else
+  in that checkout (`wrote_files`).
 - Send the findings back to the worker that wrote the change (it already has the context);
   the orchestrator then checks the new diff (Tier 2: the next review does). A blocker still open after the fixes:
   section 8, Failure. A finding you accept as a limit: record the decision (code comment or
@@ -223,7 +236,10 @@ reversible details yourself and continue. Waiting is not consent.
 
 ## 10. Resume after compaction or a new orchestrator session
 
-1. Re-read intent.md, spec.md, status.md and the latest design document.
+1. Re-read intent.md, spec.md, status.md and the latest design document. A status.md too long to read at
+   once (written before the two-part form of section 1): start from its headings and latest entries. Before you rewrite
+   it into that form, read all of it in parts (a reader worker may collect, with line numbers, every open item, user
+   decision, accepted limit and unverified result), and keep the old file whole as the history file.
 2. Compare status.md with the version-control state (`vcs.md`) and with the
    workers the host lists (hosts.md). In a turn resumed with `codex exec resume`, `list_agents`
    shows no earlier subagents; use the recorded `task_name`s. [host: codex-cli 0.170.0 exec resume,

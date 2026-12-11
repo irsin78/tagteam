@@ -108,7 +108,9 @@ fine. The other hosts wait differently: skill `cycle`, section 3. [fix: a Fable 
 ### Handoff
 
 Update the current mission's `status.md` when decisions, verification results, or
-the next step change. Before switching hosts or ending the session, save any
+the next step change. It holds the current state first, then a short summary of earlier
+work; older detail goes to a history file beside it (skill `cycle`, section 1). Before
+switching hosts or ending the session, save any
 pending handoff details while the conversation is still active. A new
 orchestrator identifies the mission, reads `intent.md` and `status.md`, then
 compares them with the current version-control state before continuing. Keep transcripts

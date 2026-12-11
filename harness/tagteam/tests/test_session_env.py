@@ -13,6 +13,8 @@ from unittest import mock
 TAGTEAM = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD = os.path.join(TAGTEAM, "role_guard.py")
 sys.path.insert(0, TAGTEAM)
+sys.path.insert(1, os.path.dirname(os.path.dirname(TAGTEAM)))
+import install  # noqa: E402
 import role_guard  # noqa: E402
 import session_env  # noqa: E402
 
@@ -340,9 +342,9 @@ class TrimTest(EnvCase):
             self.assertEqual(session_env.config_dir(), os.path.join(self.base, ".claude"))
 
     def test_the_variables_are_the_same_after_the_trim(self):
-        sh = shutil.which("sh") or shutil.which("bash")
+        sh = install.hook_shell()  # never a bash.exe from PATH: on Windows that may be the WSL launcher
         if not sh:
-            self.skipTest("no sh")
+            self.skipTest("no sh / Git Bash")
         path = self.put(BIG + b"export PLUGIN_DATA='last one'\nexport EMPTY=\nexport MIX=a'b c'\"d\"\nexport EMPTY=\n")
         names = ("PLUGIN_SESSION_ID", "PLUGIN_TRANSCRIPT", "PLUGIN_DATA", "EMPTY", "MIX")
 

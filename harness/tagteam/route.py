@@ -877,7 +877,8 @@ def main(argv=None):
     ap.add_argument("--role", choices=ROLES)
     ap.add_argument("--task", metavar="NAME", help="a task from models.local.json; its base is the role")
     ap.add_argument("--host", choices=HOSTS)
-    ap.add_argument("--author-vendor", help="the author's maker (the company that built the model)")
+    ap.add_argument("--author-vendor", help="the author's maker (the company that built the model) as a "
+                    "vendor id: claude (or its alias anthropic), openai, google")
     ap.add_argument("--author-model")
     ap.add_argument("--author-effort", choices=EFFORTS)
     ap.add_argument("--grade", choices=list(grading.GRADE_ORDER),
@@ -913,6 +914,11 @@ def main(argv=None):
         if task and role != task["base"]:
             raise ConfigError("--role %s does not match task %s (base %s)" % (role, args.task, task["base"]))
         author, grade = args.author_vendor, args.grade
+        if author and author.lower() == "anthropic":  # the company's name, for the vendor id
+            author = "claude"
+        if author and author not in models["vendors"]:
+            raise ConfigError("unknown vendor: %s (--author-vendor takes %s; anthropic means claude)"
+                              % (author, ", ".join(models["vendors"])))
         if args.author_effort and not args.author_model:
             raise ConfigError("--author-effort needs --author-model")
         orch_author = (models.get("orchestrators") or {}).get(args.author_model) if args.author_model else None

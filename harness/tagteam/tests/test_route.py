@@ -90,7 +90,7 @@ class RouteBase(unittest.TestCase):
                 code = route.main(args)
             except SystemExit as exc:
                 code = exc.code
-        text = out.getvalue()
+        text, self.err = out.getvalue(), err.getvalue()
         try:
             return code, json.loads(text)
         except ValueError:
@@ -215,6 +215,26 @@ class RouteTest(RouteBase):
                      ("--host", "claude")):
             with self.subTest(argv):
                 self.assertEqual(self.go(*argv)[0], 2)
+
+    def test_author_vendor_takes_the_company_name_anthropic(self):
+        review = ("--role", "review", "--host", "claude", "--json")
+        plain = self.go(*review, "--author-vendor", "claude", "--grade", "A")
+        self.assertEqual(plain[0], 0)
+        for name in ("anthropic", "Anthropic", "ANTHROPIC"):
+            with self.subTest(name):
+                self.assertEqual(self.go(*review, "--author-vendor", name, "--grade", "A"), plain)
+        author = ("--author-model", "claude-sonnet-5-5", "--author-effort", "xhigh")
+        self.assertEqual(self.go(*review, *author, "--author-vendor", "anthropic"), self.go(*review, *author))
+        other = ("--author-model", "gpt-6.2-sol", "--author-effort", "medium")
+        self.assertEqual(self.go(*review, *other, "--author-vendor", "anthropic")[0], 2)
+        self.assertIn("does not match --author-model gpt-6.2-sol", self.err)
+
+    def test_an_unknown_author_vendor_names_the_accepted_values(self):
+        for extra in (("--grade", "A"), ("--author-model", "claude-sonnet-5-5", "--author-effort", "low")):
+            with self.subTest(extra):
+                self.assertEqual(self.go("--role", "review", "--host", "claude", "--author-vendor", "nope", *extra)[0], 2)
+                self.assertIn("unknown vendor: nope (--author-vendor takes claude, openai, google; anthropic means claude)",
+                              self.err)
 
     def test_plans(self):
         self.local({"plans": {"claude": "none"}})

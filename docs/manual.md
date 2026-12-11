@@ -435,8 +435,12 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
 ### 3.5 Handing off a mission
 
 Use the mission's existing `intent.md` and `status.md`. Update `status.md` when a
-decision, verification result, or next step changes. Include work in flight
-and the next place to start. Before switching hosts or closing a session, ask
+decision, verification result, or next step changes. It holds two parts: the current
+state (open units, work in flight, open decisions, the next place to start) and a
+summary of earlier work (results, decisions with their reason, accepted limits, what is
+still unverified). Finished detail moves to `status-history-<YYYY-MM>.md` in the same
+folder when a phase ends or the file grows past about 400 lines or 40 KB (a judgement,
+not a cap). Before switching hosts or closing a session, ask
 the active orchestrator to save any pending handoff details. In the next
 session, identify the current repository and mission, then read both files and
 reconcile them with Git status and recent commits.
@@ -502,7 +506,8 @@ should-fixes, how many applied). Operationally:
 - Fill in `Verification commands` in `## Project policy` with the exact commands and what counts as passing. Workers run
   the commands named in their brief.
 - A reviewer runs at the author's grade. Ask the router (section 5) with `--author-vendor` (the author's
-  maker) and `--grade`. For a change the orchestrator made itself, `--grade` is that change's difficulty (the grade a worker
+  maker as a vendor id: `claude`, `openai` or `google`; `anthropic` is accepted for `claude`) and `--grade`.
+  For a change the orchestrator made itself, `--grade` is that change's difficulty (the grade a worker
   would have been routed at), not the grade of the orchestrator's own model and effort. If it exits 3, report the review as incomplete rather than reviewing with the author's maker. A
   Claude author is never reviewed by Claude, also not by a Claude model that agy serves (`@agy`, section 5).
 - **Read-only review.** The router adds `--read-only` only to a `run.py` launch, and the launcher passes it to the
@@ -776,7 +781,7 @@ long: exit 2.
 **Git check (every vendor).** It catches common accidents and is **not a security boundary**, like the role guard's commit
 check: ignored files, paths outside the repository, stashes and other refs are not looked at. It also sees every change in
 the checkout during the run, other workers' included, so run read-only reviews while no other writer uses the checkout, or
-in a separate worktree.
+in a separate worktree. Mission records (`docs/missions/`) are the exception: they may be updated while a review runs (below).
 
 When `--cwd` is inside a git work tree, the launcher records before and after the run: `git rev-parse HEAD`, the symbolic
 ref (`git symbolic-ref -q HEAD`, empty when detached), `git status --porcelain` (untracked files included) and a sha256 of
@@ -786,7 +791,16 @@ Results:
 - HEAD or the branch moved: status `git_head_moved` (exit 7).
 - With `--read-only`, the status listing or the content of a listed file changed (this includes overwriting a file that
   was already modified): status `wrote_files` (exit 8).
-- Each adds an `ERROR:` line naming the change. If git itself fails the report gets `WARNING: git check unavailable (...)`
+- With `--read-only`, a change of mission records sets no status by itself (another problem, such as a timeout, still
+  decides it). The report gets one `WARNING: mission records changed during the read-only run (...)` line and `result.json`
+  lists the paths under `mission_records_changed`. These are files under `docs/missions/` of the run's own work tree (not of a submodule) that were
+  added, modified, deleted or staged, because the orchestrator and design workers update them while a review runs. A rename
+  or copy, also one inside that folder, a path that is or goes through a link (hard links included), every change when the
+  check is partial, and anything else unclear stay `wrote_files`; when other files changed too, both lines appear. Limit: a reviewer that itself writes only under `docs/missions/` gives this `WARNING`, not a failed status, so if
+  nobody else edited the named files, the worker did. Not recognized: git's own index flags
+  (`skip-worktree`), a record that a nested repository tracks as well, a symlink checked out as a text file, and a link made
+  and removed during the run. A review whose subject is one of them read a moving text.
+- The first two add an `ERROR:` line naming the change. If git itself fails the report gets `WARNING: git check unavailable (...)`
   and `result.json` gets `"git_check": "unavailable"`; the run is not failed for it. Outside a work tree, or without
   `git`, the check is skipped silently. The run folder and the state folder are left out.
 
@@ -904,7 +918,7 @@ the name after `RUN` in the first line, and the lookup works from any folder of 
 | 5 | `timeout` | timeout |
 | 6 | `no_output` | the CLI exited cleanly with an empty answer (the report names any tools the CLI denied in headless mode); also `--status`/`--wait` on a run that ended without a report |
 | 7 | `git_head_moved` | git HEAD or branch moved during the run |
-| 8 | `wrote_files` | the work tree changed during a read-only run (the worker, or another writer in the checkout) |
+| 8 | `wrote_files` | the work tree changed during a read-only run (the worker, or another writer in the checkout); a plain edit of mission records (`docs/missions/`) is only a `WARNING`, but a rename or copy there, a link, a partial check or an unclear case is still this status (above) |
 | 9 | (`running`) | `--status`/`--wait`: the run has not reported yet; `--running`: a run may still be going |
 | 10 | `control_plane_changed` | a write run changed the control plane (below) |
 | 11 | `hooks_not_run` | a Codex worker's hooks wrote no role record (below) |
@@ -1061,7 +1075,7 @@ that folder and is made absolute once at the start of a run.
 | Router exit 3 or 4 | no vendor other than the author's can review at that grade (3), or no usable model (4) | start a review elsewhere or report it incomplete (3); check `plans`, `enabled`, `available`, `exhausted.json` (4); the result's `reason` names an inferred plan (`plan_inferred_free:google`) |
 | Notice says "Check orchestrator cap" | router was not told the orchestrator's model or effort | pass `--orchestrator-model` and `--orchestrator-effort` |
 | Launcher `model_mismatch` (4) | CLI used another model, or the model line was not found | read `runs/<id>/stderr.txt` and `cmd.json`; do not use the output as if it came from the requested model |
-| Launcher `exhausted` (3), `git_head_moved` (7), `wrote_files` (8) | usage limit; a worker committed; the work tree changed during a read-only run (the worker, or another writer in the checkout) | wait for `until` or let the router use a stand-in or another vendor; read the `ERROR:` line and review the diff (section 7) |
+| Launcher `exhausted` (3), `git_head_moved` (7), `wrote_files` (8) | usage limit; a worker committed; the work tree changed during a read-only run (the worker, or another writer in the checkout), other than by plain edits of mission records | wait for `until` or let the router use a stand-in or another vendor; read the `ERROR:` line and review the diff (section 7) |
 | Launcher `control_plane_changed` (10) | a write run changed `.claude/`, `.codex/`, `.agents/`, `AGENTS.md`, `CLAUDE.md` or a hook file (the worker, or another process in the checkout) | read the `ERROR:` line; check `git status` and `git diff` of those paths, restore what is wrong (section 9.1), and do not edit them while a worker runs |
 | Launcher `refused` (12) | the worker answered `REFUSED: <reason>`: for example a hook or the sandbox blocked every tool, or the brief asked for something outside its limits | read the reason in the `ERROR:` line; fix the cause (a broken guard: `install.py --check`) or the brief, then run it again |
 | Launcher `hooks_not_run` (11) | a Codex worker's hooks wrote no role record: usually the project or its hooks are not trusted; or the hooks ran and could not write it (state folder) | run `codex` once in the project, trust it, then the hooks (`/hooks`, section 1.2); `install.py <project dir> --check --host codex --live`; review what the worker changed |

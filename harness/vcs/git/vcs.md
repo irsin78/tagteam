@@ -7,4 +7,6 @@
 - Commit (cycle 7): merge worktree branches and resolve conflicts. Stage explicit paths. On Codex, git writes need an
   escalation request (hosts.md Codex notes 9). Remove a worktree only after its branch is merged and the user's data
   is safe.
+- While a `run` worker runs in a checkout (`run.py --running`), do not commit, merge or switch branches there, mission
+  records included: the run ends `git_head_moved`. Commit before the launch or after the report.
 - Resume (cycle 10): `git log`, HEAD, open worktrees and branches.

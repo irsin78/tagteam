@@ -1602,6 +1602,270 @@ class HookCopyTests(GitRepoBase):
         self.assertNotEqual(self.hooks(wt)["tagteam"], self.TAGTEAM)
 
 
+class MissionRecordTests(GitRepoBase):
+    """A read-only run during which docs/missions/ changed warns; any other change stays wrote_files."""
+    OLD = "docs/missions/m/status.md"
+    ERROR = "ERROR: the work tree changed during a read-only run (the worker, or another writer in this checkout): "
+    BODY = "".join("line %d\n" % i for i in range(30))  # long enough for git to see a rename
+
+    def setUp(self):
+        super().setUp()
+        for rel in (self.OLD, "docs/missions/m/spec.md", "src/a.md"):
+            self.put(rel, rel + "\n" + self.BODY)
+        self.git("add", ".")
+        self.commit("files")
+
+    def put(self, rel, text):
+        path = os.path.join(self.repo, *rel.split("/"))
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+
+    def during(self, change, extra=("--read-only",)):
+        """A run while which change() happens."""
+        real = run.execute
+
+        def execute(*args, **kwargs):
+            change()
+            return real(*args, **kwargs)
+        with mock.patch.object(run, "execute", side_effect=execute):
+            return self.go("claude", cwd=self.repo, extra=list(extra))
+
+    def stage(self, rel, text):
+        self.put(rel, text)
+        self.git("add", rel)
+
+    def check_warning(self, out, *paths):
+        (line,) = [ln for ln in out.splitlines() if ln.startswith("WARNING")]
+        self.assertTrue(line.startswith("WARNING: mission records changed during the read-only run (%s), normally the "
+                                        "orchestrator's" % ", ".join(paths)), line)
+        self.assertEqual(last_result(self)["mission_records_changed"], sorted(paths))
+
+    def check_wrote_files(self, res, listed):
+        code, out, _ = res
+        self.assertEqual(code, 8, out)
+        self.assertIn("status=wrote_files", out)
+        self.assertIn(self.ERROR + listed + "\n", out)
+        self.assertNotIn("mission records", out)
+        self.assertNotIn("mission_records_changed", last_result(self))
+
+    def test_only_mission_records_is_ok_with_a_warning(self):
+        new = "docs/missions/n/intent.md"
+        cases = (("modified", lambda: self.put(self.OLD, "x"), self.OLD), ("untracked", lambda: self.put(new, "x"), new),
+                 ("deleted", lambda: os.remove(os.path.join(self.repo, self.OLD)), self.OLD),
+                 ("staged", lambda: self.stage(self.OLD, "x"), self.OLD), ("staged new", lambda: self.stage(new, "x"), new),
+                 ("staged delete", lambda: self.git("rm", "-q", self.OLD), self.OLD))
+        for name, change, path in cases:
+            with self.subTest(name):
+                code, out, _ = self.during(change)
+                self.assertEqual(code, 0, out)
+                self.assertIn("status=ok", out)
+                self.assertNotIn("ERROR", out)
+                self.check_warning(out, path)
+                self.git("reset", "-q", "--hard")
+                self.git("clean", "-fdq")
+
+    def test_a_record_that_was_modified_before_the_run(self):
+        self.put(self.OLD, "before")
+        code, out, _ = self.during(lambda: self.put(self.OLD, "after"))
+        self.assertEqual(code, 0, out)
+        self.check_warning(out, self.OLD)
+        code, out, _ = self.during(lambda: self.git("add", self.OLD))  # " M" -> "M ": two listings, one path
+        self.assertEqual(code, 0, out)
+        self.check_warning(out, self.OLD)
+        code, out, _ = self.during(lambda: None)
+        self.assertEqual((code, "WARNING" in out), (0, False), out)
+        self.assertNotIn("mission_records_changed", last_result(self))
+
+    def test_the_warning_caps_the_paths_and_status_repeats_it(self):
+        paths = ["docs/missions/n/%d.md" % i for i in range(7)]
+        code, out, _ = self.during(lambda: [self.put(p, "x") for p in paths])
+        self.assertEqual(code, 0, out)
+        self.assertIn("(%s (+2 more))" % ", ".join(paths[:5]), out)
+        self.assertEqual(last_result(self)["mission_records_changed"], paths)
+        warning = next(ln for ln in out.splitlines() if ln.startswith("WARNING"))
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            self.assertEqual(run.main(["--status", last_result(self)["id"]]), 0)
+        self.assertIn(warning, buf.getvalue())
+
+    def test_a_mixed_change_is_wrote_files_with_both_lines(self):
+        for other in ("src/new.md", ".claude/x.txt"):
+            with self.subTest(other):
+                code, out, _ = self.during(lambda: (self.put(self.OLD, "x"), self.put(other, "x")))
+                self.assertEqual(code, 8, out)
+                self.assertIn(self.ERROR + "?? " + other + "\n", out)
+                self.check_warning(out, self.OLD)
+                self.assertEqual("ERROR: the control plane changed during a read-only run (.claude/x.txt)" in out,
+                                 other.startswith(".claude"), out)
+                self.git("reset", "-q", "--hard")
+                self.git("clean", "-fdq")
+
+    def test_paths_that_only_look_like_mission_records(self):
+        self.git("rm", "-rq", "docs/missions")  # a file or a folder in other case can take its place
+        self.commit("no records")
+        for path in ("docs/missions-old/x", "sub/docs/missions/x", "docs/missions", "docs/Missions/x"):
+            with self.subTest(path):
+                self.check_wrote_files(self.during(lambda: self.put(path, "x")), "?? " + path)
+                self.git("clean", "-fdq")
+
+    def test_a_submodule_never_holds_mission_records(self):
+        origin = os.path.join(self.tmp.name, "origin")
+        os.makedirs(os.path.join(origin, "docs", "missions"))
+        self.git("init", "-q", cwd=origin)
+        with open(os.path.join(origin, "docs", "missions", "x"), "w", encoding="utf-8") as fh:
+            fh.write("a")
+        self.git("add", ".", cwd=origin)
+        self.commit("base", cwd=origin)
+        for name in ("child", "docs/missions/child"):  # the second lies under the prefix itself
+            self.git("-c", "protocol.file.allow=always", "submodule", "add", "-q", origin, name)
+            self.commit("add " + name)
+            path = name + "/docs/missions/x"
+            with self.subTest(name):
+                self.check_wrote_files(self.during(lambda: self.put(path, "b")), "M " + path)
+                self.check_wrote_files(self.during(lambda: self.put(path, "c")), "content of " + path)
+                self.check_wrote_files(self.during(lambda: self.put(name + "/new", "c")), "?? " + name + "/new")
+        code, out, _ = self.during(lambda: self.commit("moved", cwd=os.path.join(self.repo, "docs", "missions", "child")))
+        self.assertEqual(code, 7, out)  # and the changed link in the root is not a record either
+        self.assertIn(self.ERROR + "M docs/missions/child\n", out)
+        self.assertNotIn("mission records", out)
+
+    def test_a_nested_repository_is_not_a_record(self):
+        def nest():
+            self.put("docs/missions/nested/x", "x")
+            self.git("init", "-q", cwd=os.path.join(self.repo, "docs", "missions", "nested"))
+        self.check_wrote_files(self.during(nest), "?? docs/missions/nested/")
+
+    def test_a_rename_into_out_of_or_within_the_records_is_wrote_files(self):
+        for old, new in (("src/a.md", "docs/missions/m/a.md"), (self.OLD, "src/status.md"), (self.OLD, "docs/missions/m/b.md")):
+            with self.subTest(new):
+                self.check_wrote_files(self.during(lambda: self.git("mv", old, new)), "R " + new)
+                self.check_wrote_files(self.during(lambda: self.put(new, "line\n" + self.BODY)), "R %s, RM %s" % (new, new))
+                self.git("reset", "-q", "--hard")
+
+    def test_unclear_status_letters_and_an_unread_index_stay_wrote_files(self):
+        path = "docs/missions/x"
+        base = {"head": "a" * 40, "ref": "", "status": [], "hashes": {}, "submodules": {}, "gitlinks": []}
+        for line in ("R  ", " R ", "C  ", " T ", "UU ", "AA ", "DD ", "AU ", "!! "):
+            after = dict(base, status=[line + path])
+            self.assertEqual(run.git_compare(base, after, True)[0], {"wrote_files"}, line)
+            self.assertEqual(run.git_compare(dict(base, status=[" M " + path]), after, True)[0], {"wrote_files"}, line)
+        for line in ("?? ", " M ", "M  ", "MM ", "A  ", "AM ", "AD ", " D ", "D  ", "MD "):
+            self.assertEqual(run.git_compare(base, dict(base, status=[line + path]), True)[0], set(), line)
+        unread = {k: v for k, v in base.items() if k != "gitlinks"}
+        self.assertEqual(run.git_compare(base, dict(unread, status=["?? " + path]), True)[0], {"wrote_files"})
+        self.assertEqual(run.git_compare(base, dict(base, status=["?? " + path + "\nRUN x"]), True)[0], {"wrote_files"})
+
+    def restage(self, rel, text):
+        """Stage `text` for a file and put its working text back."""
+        with open(os.path.join(self.repo, *rel.split("/")), encoding="utf-8", newline="") as fh:
+            work = fh.read()
+        self.stage(rel, text)
+        self.put(rel, work)
+
+    def test_another_staged_text_under_an_unchanged_listing(self):
+        for rel in (self.OLD, "src/a.md"):
+            self.stage(rel, "staged 1")
+            self.put(rel, "work")  # "MM" before and after
+        code, out, _ = self.during(lambda: self.restage(self.OLD, "staged 2"))
+        self.assertEqual(code, 0, out)
+        self.check_warning(out, self.OLD)
+        self.check_wrote_files(self.during(lambda: self.restage("src/a.md", "staged 2")), "index of src/a.md")
+        code, out, _ = self.during(lambda: (self.restage("src/a.md", "staged 3"), self.put(self.OLD, "edit")))
+        self.assertEqual(code, 8, out)
+        self.assertIn(self.ERROR + "index of src/a.md\n", out)
+        self.check_warning(out, self.OLD)
+
+    def test_a_refresh_of_the_index_is_no_change(self):
+        self.stage("src/a.md", "staged")
+        self.put("src/a.md", "work")
+
+        def refresh():
+            for rel in ("src/a.md", self.OLD):
+                os.utime(os.path.join(self.repo, *rel.split("/")), (1, 1))
+            self.git("status")
+            subprocess.run(["git", "-C", self.repo, "update-index", "--refresh"], capture_output=True)
+        code, out, _ = self.during(refresh)
+        self.assertEqual((code, "WARNING" in out, "ERROR" in out), (0, False, False), out)
+
+    def test_a_partial_check_makes_no_exception(self):
+        self.put("src/a.md", "longer than the budget")
+        with mock.patch.object(run, "HASH_MAX_BYTES", 5):
+            code, out, _ = self.during(lambda: (self.put("src/a.md", "changed, and not seen by the check"),
+                                                self.put(self.OLD, "x")))
+        self.assertEqual(code, 8, out)
+        self.assertIn(self.ERROR + "M " + self.OLD + "\n", out)
+        self.assertNotIn("mission records", out)
+        self.assertEqual(last_result(self)["git_check"], "partial")
+        self.assertNotIn("mission_records_changed", last_result(self))
+
+    def test_a_linked_path_is_not_a_record(self):
+        new, outside = "docs/missions/n/x.md", os.path.join(self.tmp.name, "outside")
+        os.makedirs(outside)
+        with open(os.path.join(outside, "x.md"), "w", encoding="utf-8") as fh:
+            fh.write("a")
+        full = os.path.join(self.repo, *new.split("/"))
+        for name, make in (("hard link", os.link), ("symbolic link", os.symlink)):
+            with self.subTest(name):
+                os.makedirs(os.path.dirname(full), exist_ok=True)
+                try:
+                    make(os.path.join(outside, "x.md"), full)
+                except (OSError, NotImplementedError):
+                    self.skipTest("no %ss here" % name)
+                os.remove(full)
+                self.check_wrote_files(self.during(lambda: make(os.path.join(outside, "x.md"), full)), "?? " + new)
+                os.remove(full)
+
+    def test_plain_file_or_missing(self):
+        root = os.path.realpath(self.repo)
+        self.assertTrue(run.plain_file_or_missing(root, self.OLD))
+        self.assertTrue(run.plain_file_or_missing(root, "docs/missions/gone/x"))
+        self.assertFalse(run.plain_file_or_missing(root, "docs/missions/m"))  # a folder
+        with mock.patch.object(run.os, "lstat", side_effect=PermissionError("simulated")):
+            self.assertFalse(run.plain_file_or_missing(root, self.OLD))
+        target = os.path.join(root, "docs", "missions", "m")
+        link = os.path.join(root, "docs", "missions", "linked")
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            if os.name != "nt" or subprocess.run(["cmd", "/c", "mklink", "/J", link, target], capture_output=True).returncode:
+                self.skipTest("no folder links here")
+        self.assertFalse(run.plain_file_or_missing(root, "docs/missions/linked/status.md"))
+
+    def test_another_problem_still_sets_the_status(self):
+        real = run.execute
+
+        def execute(*args, **kwargs):
+            self.put(self.OLD, "x")
+            return real(*args, **kwargs)
+        with mock.patch.object(run, "execute", side_effect=execute):
+            code, out, _ = self.go("claude", "crash", cwd=self.repo, extra=["--read-only"])
+        self.assertIn("status=cli_failed", out)
+        self.assertEqual(code, 1, out)
+        self.check_warning(out, self.OLD)
+
+    def test_a_commit_of_mission_records_is_git_head_moved(self):
+        self.put(self.OLD, "dirty before")
+
+        def commit():
+            self.git("add", "docs")
+            self.commit("records")
+        code, out, _ = self.during(commit)
+        self.assertEqual(code, 7, out)
+        self.assertIn("status=git_head_moved", out)
+        self.assertIn("ERROR: git HEAD moved during the run", out)
+        self.assertNotIn("the work tree changed", out)
+        self.check_warning(out, self.OLD)  # its entry is gone from git status
+        code, out, _ = self.during(lambda: (self.put(self.OLD, "clean before"), commit()))
+        self.assertEqual(code, 7, out)
+        self.assertNotIn("mission records", out)  # clean before and after: only the HEAD shows it
+
+    def test_a_write_run_says_nothing(self):
+        code, out, _ = self.during(lambda: self.put(self.OLD, "x"), extra=())
+        self.assertEqual((code, "WARNING" in out), (0, False), out)
+        self.assertNotIn("mission_records_changed", last_result(self))
+
+
 class ControlPlaneTests(GitRepoBase):
     """The control-plane check: what a run changed in .claude/, .codex/, .agents/, AGENTS.md, CLAUDE.md."""
     IGNORED = run.CONTROL_HOOK_FILES + run.CONTROL_SETTING_FILES  # machine-local files, ignored by git

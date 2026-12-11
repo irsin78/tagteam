@@ -44,6 +44,7 @@ from role_guard import CONTROL_DIRS, CONTROL_FILES  # noqa: E402  (one list of w
 MARKER = "HARNESS ROLE: DELEGATE"
 AGY_ARG_LIMIT = 30000  # characters of the serialized command; Windows stops near 32K
 REPORT_CHARS = 4000
+MISSION_RECORDS = "docs/missions/"  # of the run's own root work tree; a read-only run only warns about a change here
 HASH_MAX_PATHS = 2000  # git check: content hashes of listed files; beyond this the check is partial
 HASH_MAX_BYTES = 50 * 1024 * 1024
 GIT_MAX_OUTPUT = 8 * 1024 * 1024  # per index or status command
@@ -491,12 +492,14 @@ def git_snapshot(cwd, exclude=()):
                 mode, _, stage = metadata_text.split()
                 if mode == "160000":
                     (gitlinks if stage == "0" else conflicted).add(path)
-                if depth and path in changed:
+                if path in changed:  # mode, blob and stage only: a refresh of git's file times changes nothing here
                     index.setdefault(path, []).append(metadata_text)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             partial.add("%s: %s" % (prefix.rstrip("/") or ".", exc))
         else:
             staged.update((prefix + path, tuple(entries)) for path, entries in index.items())
+            if not depth:
+                snapshot["gitlinks"] = sorted(gitlinks | conflicted)  # absent when git could not list them
         del raw
         for path, full in sorted(paths):
             if time.monotonic() >= deadline:
@@ -593,8 +596,65 @@ def _where(snap):
     return "%s %s" % (snap["ref"].replace("refs/heads/", "") or "detached", snap["head"][:7] or "none")
 
 
-def git_compare(before, after, read_only):
-    """Return (flags, ERROR lines). No snapshot on either side means no check."""
+def plain_file_or_missing(root, rel):
+    """Is <root>/<rel> a regular file with no second name (hard link), reached without a link, or not there at all?"""
+    full = os.path.normpath(os.path.join(root, rel))
+    try:
+        if os.path.normcase(os.path.realpath(full)) != os.path.normcase(full):  # `root` is a real path
+            return False
+        info = os.lstat(full)
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+    reparse = getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and not reparse
+
+
+def mission_record_test(before, after):
+    """Return a test for a path: is a change of it between the snapshots one of a mission record (MISSION_RECORDS)?
+    Only an ordinary added, modified, deleted or untracked file of the run's own root work tree is; whatever is unclear
+    (a rename or copy, a conflict, a type change, a folder, a submodule, a link, a name that would break the line) is
+    not. Nothing is when a snapshot is partial: a change elsewhere may then have gone unseen.
+    Accepted limits (an accident check, not a security boundary): git's own index flags such as skip-worktree are not
+    compared, a file that a nested repository tracks as well, and a symlink that git checked out as a text file, count as
+    plain records, and links are judged after the run only."""
+    if before.get("partial") or after.get("partial") or "gitlinks" not in before or "gitlinks" not in after:
+        return lambda path: False
+    root = after.get("root")
+    links = set(before["gitlinks"]) | set(after["gitlinks"]) | before["submodules"].keys() | after["submodules"].keys()
+    inner = tuple(link + "/" for link in links)
+    odd = {line[3:] for snap in (before, after) for line in snap["status"]
+           if line[:2] != "??" and (set(line[:2]) - set(" AMD") or line[:2] in ("AA", "DD"))}
+    return lambda path: (path.startswith(MISSION_RECORDS) and not path.endswith("/") and path.isprintable()
+                         and path not in odd and path not in links and not path.startswith(inner)
+                         and (root is None or plain_file_or_missing(root, path)))
+
+
+def work_tree_changes(before, after):
+    """Return (other changes as shown in the report, sorted paths of changed mission records) between two snapshots."""
+    prior, later = before.get("submodules", {}), after.get("submodules", {})
+    old_status, new_status = before.get("child_status", {}), after.get("child_status", {})
+    changed = set(before["status"]) ^ set(after["status"])
+    for path in old_status.keys() & new_status.keys():
+        changed.update(set(old_status[path]) ^ set(new_status[path]))
+    listed = {d[3:] for d in changed}
+    found = [(d[3:], " ".join(d.split(None, 1))) for d in sorted(changed)]
+    found += [(path, "content of %s" % path) for path in sorted(before["hashes"])
+              if path in after["hashes"] and before["hashes"][path] != after["hashes"][path] and path not in listed]
+    old_index, new_index = before.get("staged", {}), after.get("staged", {})
+    found += [(path, "index of %s" % path) for path in sorted(old_index.keys() & new_index.keys())
+              if old_index[path] != new_index[path] and path not in listed]
+    if not before.get("partial") and not after.get("partial"):
+        found += [(path, "submodule %s" % path) for path in sorted(prior.keys() ^ later.keys()) if path not in listed]
+    is_record = mission_record_test(before, after)
+    records = {path for path in {path for path, _ in found} if is_record(path)}
+    return [text for path, text in found if path not in records], sorted(records)
+
+
+def git_compare(before, after, read_only, changes=None):
+    """Return (flags, ERROR and WARNING lines). No snapshot on either side means no check. `changes`: the result of
+    work_tree_changes when the caller has it already."""
     flags, lines = set(), []
     if not before or not after:
         return flags, lines
@@ -608,24 +668,16 @@ def git_compare(before, after, read_only):
             lines.append("ERROR: git HEAD moved during the run%s (%s -> %s); workers must not commit or switch branches"
                          % (where, _where(old), _where(new)))
     if read_only:
-        old_status, new_status = before.get("child_status", {}), after.get("child_status", {})
-        changed = set(before["status"]) ^ set(after["status"])
-        for path in old_status.keys() & new_status.keys():
-            changed.update(set(old_status[path]) ^ set(new_status[path]))
-        changed = sorted(changed)
-        shown = [" ".join(d.split(None, 1)) for d in changed]
-        listed = {d[3:] for d in changed}
-        shown += ["content of %s" % path for path in sorted(before["hashes"])
-                  if path in after["hashes"] and before["hashes"][path] != after["hashes"][path] and path not in listed]
-        old_index, new_index = before.get("staged", {}), after.get("staged", {})
-        shown += ["index of %s" % path for path in sorted(old_index.keys() & new_index.keys())
-                  if old_index[path] != new_index[path] and path not in listed]
-        if not before.get("partial") and not after.get("partial"):
-            shown += ["submodule %s" % path for path in sorted(prior.keys() ^ later.keys()) if path not in listed]
+        shown, records = changes or work_tree_changes(before, after)
         if shown:
             flags.add("wrote_files")
             lines.append("ERROR: the work tree changed during a read-only run (the worker, or another writer in this checkout): %s%s"
                          % (", ".join(shown[:5]), " (+%d more)" % (len(shown) - 5) if len(shown) > 5 else ""))
+        if records:  # the harness rules have the orchestrator update these while a review runs: no failed status
+            lines.append("WARNING: mission records changed during the read-only run (%s%s), normally the orchestrator's or a "
+                         "design worker's own edit; if nobody else edited them, the worker did; a review whose subject is "
+                         "one of these files read a moving text"
+                         % (", ".join(records[:5]), " (+%d more)" % (len(records) - 5) if len(records) > 5 else ""))
     return flags, lines
 
 
@@ -1449,7 +1501,8 @@ def main(argv):
     problem = problem or problem_after
     if not problem and bool(git_before) != bool(git_after):
         problem = "the work tree changed between the two snapshots"
-    git_flags, git_lines = git_compare(git_before, git_after, args.read_only)
+    changes = work_tree_changes(git_before, git_after) if args.read_only and git_before and git_after else ([], [])
+    git_flags, git_lines = git_compare(git_before, git_after, args.read_only, changes)
     main_after = tree_control(main_top, own_files) if main_top else None
     loose = (loose_before, {"control": control_digests(plain, [])}) if loose_before else (git_before, git_after)
     control_flags, control_lines, control = control_compare(*loose, main_before, main_after,
@@ -1526,6 +1579,8 @@ def main(argv):
               "exit_code": code, "secs": secs, "actual_model": found, "model_match": matches if found or status in ("ok", "model_mismatch") else None,
               "read_only": args.read_only, "run_dir": run_dir}
     result["git_check"] = git_check
+    if changes[1]:
+        result["mission_records_changed"] = changes[1]
     if args.vendor == "claude":  # the CLI's whole-run totals, kept so runs can be compared by cost
         result.update(claude_accounting(data))
     if control is not None:
