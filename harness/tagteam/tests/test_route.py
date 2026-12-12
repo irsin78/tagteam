@@ -458,7 +458,7 @@ class RouteTest(RouteBase):
         self.assertEqual(self.route("implement")[0], 2)
 
     def test_grade_letters(self):
-        r = self.assertPick(self.route("design", "--grade", "S", host="codex"), "gpt-6.2-astra", "medium", "subagent")
+        r = self.assertPick(self.route("design", "--grade", "S", host="codex"), "gpt-6.3-astra", "medium", "subagent")
         self.assertEqual(r["grade"], "S")
         self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "medium")
         r = self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "C"), "gpt-6.1-terra", "medium")
@@ -1055,7 +1055,7 @@ class AskUserTest(RouteBase):
 
     def test_a_review_at_the_authors_grade_s_asks_nothing(self):
         r = self.route("review", "--author-model", "claude-fable-5-2", "--author-effort", "medium")[1]
-        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.2-astra", "medium", False))
+        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.3-astra", "medium", False))
         self.assertFalse([x for x in r["reason"] if x.startswith("raised:")])
 
     def test_a_grade_raise_is_stated_and_asks_only_at_s(self):
@@ -1082,7 +1082,7 @@ class AskUserTest(RouteBase):
         self.assertEqual((r["grade"], r["model"], r["ask_user"]), ("A", "gpt-6.2-sol", False))
         self.assertIn("raised:grade:B->A", r["reason"])
         r = self.route("review", *author, "--grade", "S")[1]
-        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.2-astra", "medium", True))
+        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.3-astra", "medium", True))
         # --grade alone is the author's grade as given: no raise
         r = self.route("review", "--author-vendor", "claude", "--grade", "S")[1]
         self.assertEqual((r["grade"], r["ask_user"]), ("S", False))
@@ -1251,7 +1251,7 @@ class TaskTest(RouteBase):
         r = self.assertPick(self.task("sharp"), "claude-fable-5-2", "low")
         self.assertEqual((r["grade"], r["task_applied"]), ("A", True))
         self.tasks(sharp={"vendor": "openai", "grade": "S"})
-        self.assertPick(self.task("sharp"), "gpt-6.2-astra", "medium")
+        self.assertPick(self.task("sharp"), "gpt-6.3-astra", "medium")
 
     def test_grade_only_task_ignores_the_role_effort_pin(self):
         self.local({"roles": {"implement": {"effort": "max"}},

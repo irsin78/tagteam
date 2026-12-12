@@ -12,7 +12,7 @@ import models_collect as mc  # noqa: E402
 import route  # noqa: E402
 from test_route import RouteBase  # noqa: E402
 
-SOL, ASTRA = "gpt-6.2-sol", "gpt-6.2-astra"
+SOL, ASTRA = "gpt-6.2-sol", "gpt-6.3-astra"
 SHIPPED = os.path.join(os.path.dirname(HERE), "models.json")
 
 

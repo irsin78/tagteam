@@ -26,6 +26,7 @@ EXH = {"since": "2020-01-01T00:00:00Z", "evidence": "x", "source": "manual"}
 # B picks, which moved from claude-sonnet-5-5 high to claude-opus-5-5 medium (Opus medium, cost 2.45, is now grade B and fits the cap);
 # before that (floors-ceiling, S 57.85 / A 46.5 / B 32.5) the S picks of openai moved from gpt-6.2-sol high to gpt-6.2-astra high;
 # plan gating is unchanged.
+# Regenerated for gpt-6.3-astra replacing gpt-6.2-astra (same grades): only the id in the astra cells changed.
 # Regenerated for the grade ladder (grade-ladder G1: a grade picks its cheapest qualifying cell among low/medium/high, floors
 # S 55 / A 52 / B 40 / C 26, no caps): S picks moved from high to medium (astra, fable); google A cells that took hydrogen xhigh
 # now go to openai sol medium or claude fable low (xhigh is never a grade's pick and hydrogen high is B); read picks moved from
@@ -48,8 +49,8 @@ claude-desktop/implement/-/B/- claude-opus-5-5:medium:session
 claude-desktop/implement/-/B/cap claude-opus-5-5:medium:run
 claude-desktop/review/claude/-/- gpt-6.2-sol:medium:run
 claude-desktop/review/claude/-/cap gpt-6.2-sol:medium:run
-claude-desktop/review/claude/S/- gpt-6.2-astra:medium:run
-claude-desktop/review/claude/S/cap gpt-6.2-astra:medium:run
+claude-desktop/review/claude/S/- gpt-6.3-astra:medium:run
+claude-desktop/review/claude/S/cap gpt-6.3-astra:medium:run
 claude-desktop/review/claude/B/- gpt-6.2-sol:low:run
 claude-desktop/review/claude/B/cap gpt-6.2-sol:low:run
 claude-desktop/review/openai/-/- claude-fable-5-2:low:session
@@ -72,8 +73,8 @@ claude-desktop/read/-/B/- claude-opus-5-5:medium:session
 claude-desktop/read/-/B/cap claude-opus-5-5:medium:run
 claude-desktop/translate/-/-/- gemini-4-hydrogen:medium:run
 claude-desktop/translate/-/-/cap gemini-4-hydrogen:medium:run
-claude-desktop/translate/-/S/- gpt-6.2-astra:medium:run
-claude-desktop/translate/-/S/cap gpt-6.2-astra:medium:run
+claude-desktop/translate/-/S/- gpt-6.3-astra:medium:run
+claude-desktop/translate/-/S/cap gpt-6.3-astra:medium:run
 claude-desktop/translate/-/B/- gemini-4-hydrogen:medium:run
 claude-desktop/translate/-/B/cap gemini-4-hydrogen:medium:run
 claude/design/-/-/- claude-fable-5-2:low:subagent
@@ -90,8 +91,8 @@ claude/implement/-/B/- claude-opus-5-5:medium:subagent
 claude/implement/-/B/cap claude-opus-5-5:medium:subagent
 claude/review/claude/-/- gpt-6.2-sol:medium:run
 claude/review/claude/-/cap gpt-6.2-sol:medium:run
-claude/review/claude/S/- gpt-6.2-astra:medium:run
-claude/review/claude/S/cap gpt-6.2-astra:medium:run
+claude/review/claude/S/- gpt-6.3-astra:medium:run
+claude/review/claude/S/cap gpt-6.3-astra:medium:run
 claude/review/claude/B/- gpt-6.2-sol:low:run
 claude/review/claude/B/cap gpt-6.2-sol:low:run
 claude/review/openai/-/- claude-fable-5-2:low:run
@@ -114,26 +115,26 @@ claude/read/-/B/- claude-opus-5-5:medium:run
 claude/read/-/B/cap claude-opus-5-5:medium:run
 claude/translate/-/-/- gemini-4-hydrogen:medium:run
 claude/translate/-/-/cap gemini-4-hydrogen:medium:run
-claude/translate/-/S/- gpt-6.2-astra:medium:run
-claude/translate/-/S/cap gpt-6.2-astra:medium:run
+claude/translate/-/S/- gpt-6.3-astra:medium:run
+claude/translate/-/S/cap gpt-6.3-astra:medium:run
 claude/translate/-/B/- gemini-4-hydrogen:medium:run
 claude/translate/-/B/cap gemini-4-hydrogen:medium:run
 codex/design/-/-/- gpt-6.2-sol:medium:subagent
 codex/design/-/-/cap gpt-6.2-sol:medium:subagent
-codex/design/-/S/- gpt-6.2-astra:medium:subagent
-codex/design/-/S/cap gpt-6.2-astra:medium:subagent
+codex/design/-/S/- gpt-6.3-astra:medium:subagent
+codex/design/-/S/cap gpt-6.3-astra:medium:subagent
 codex/design/-/B/- gpt-6.2-sol:low:subagent
 codex/design/-/B/cap gpt-6.2-sol:low:subagent
 codex/implement/-/-/- gpt-6.2-sol:low:subagent
 codex/implement/-/-/cap gpt-6.2-sol:low:subagent
-codex/implement/-/S/- gpt-6.2-astra:medium:subagent
-codex/implement/-/S/cap gpt-6.2-astra:medium:subagent
+codex/implement/-/S/- gpt-6.3-astra:medium:subagent
+codex/implement/-/S/cap gpt-6.3-astra:medium:subagent
 codex/implement/-/B/- gpt-6.2-sol:low:subagent
 codex/implement/-/B/cap gpt-6.2-sol:low:subagent
 codex/review/claude/-/- gpt-6.2-sol:medium:run
 codex/review/claude/-/cap gpt-6.2-sol:medium:run
-codex/review/claude/S/- gpt-6.2-astra:medium:run
-codex/review/claude/S/cap gpt-6.2-astra:medium:run
+codex/review/claude/S/- gpt-6.3-astra:medium:run
+codex/review/claude/S/cap gpt-6.3-astra:medium:run
 codex/review/claude/B/- gpt-6.2-sol:low:run
 codex/review/claude/B/cap gpt-6.2-sol:low:run
 codex/review/openai/-/- claude-fable-5-2:low:run
@@ -144,38 +145,38 @@ codex/review/openai/B/- claude-opus-5-5:medium:run
 codex/review/openai/B/cap claude-opus-5-5:medium:run
 codex/review/google/-/- gpt-6.2-sol:medium:run
 codex/review/google/-/cap gpt-6.2-sol:medium:run
-codex/review/google/S/- gpt-6.2-astra:medium:run
-codex/review/google/S/cap gpt-6.2-astra:medium:run
+codex/review/google/S/- gpt-6.3-astra:medium:run
+codex/review/google/S/cap gpt-6.3-astra:medium:run
 codex/review/google/B/- gpt-6.2-sol:low:run
 codex/review/google/B/cap gpt-6.2-sol:low:run
 codex/read/-/-/- gpt-6.1-terra:medium:subagent
 codex/read/-/-/cap gpt-6.1-terra:medium:subagent
-codex/read/-/S/- gpt-6.2-astra:medium:subagent
-codex/read/-/S/cap gpt-6.2-astra:medium:subagent
+codex/read/-/S/- gpt-6.3-astra:medium:subagent
+codex/read/-/S/cap gpt-6.3-astra:medium:subagent
 codex/read/-/B/- gpt-6.2-sol:low:subagent
 codex/read/-/B/cap gpt-6.2-sol:low:subagent
 codex/translate/-/-/- gemini-4-hydrogen:medium:run
 codex/translate/-/-/cap gemini-4-hydrogen:medium:run
-codex/translate/-/S/- gpt-6.2-astra:medium:subagent
-codex/translate/-/S/cap gpt-6.2-astra:medium:subagent
+codex/translate/-/S/- gpt-6.3-astra:medium:subagent
+codex/translate/-/S/cap gpt-6.3-astra:medium:subagent
 codex/translate/-/B/- gemini-4-hydrogen:medium:run
 codex/translate/-/B/cap gemini-4-hydrogen:medium:run
 agy/design/-/-/- gpt-6.2-sol:medium:run
 agy/design/-/-/cap gpt-6.2-sol:medium:run
-agy/design/-/S/- gpt-6.2-astra:medium:run
-agy/design/-/S/cap gpt-6.2-astra:medium:run
+agy/design/-/S/- gpt-6.3-astra:medium:run
+agy/design/-/S/cap gpt-6.3-astra:medium:run
 agy/design/-/B/- gemini-4-hydrogen:medium:run
 agy/design/-/B/cap gemini-4-hydrogen:medium:run
 agy/implement/-/-/- gemini-4-hydrogen:medium:run
 agy/implement/-/-/cap gemini-4-hydrogen:medium:run
-agy/implement/-/S/- gpt-6.2-astra:medium:run
-agy/implement/-/S/cap gpt-6.2-astra:medium:run
+agy/implement/-/S/- gpt-6.3-astra:medium:run
+agy/implement/-/S/cap gpt-6.3-astra:medium:run
 agy/implement/-/B/- gemini-4-hydrogen:medium:run
 agy/implement/-/B/cap gemini-4-hydrogen:medium:run
 agy/review/claude/-/- gpt-6.2-sol:medium:run
 agy/review/claude/-/cap gpt-6.2-sol:medium:run
-agy/review/claude/S/- gpt-6.2-astra:medium:run
-agy/review/claude/S/cap gpt-6.2-astra:medium:run
+agy/review/claude/S/- gpt-6.3-astra:medium:run
+agy/review/claude/S/cap gpt-6.3-astra:medium:run
 agy/review/claude/B/- gemini-4-hydrogen:medium:run
 agy/review/claude/B/cap gemini-4-hydrogen:medium:run
 agy/review/openai/-/- claude-fable-5-2:low:run
@@ -186,20 +187,20 @@ agy/review/openai/B/- gemini-4-hydrogen:medium:run
 agy/review/openai/B/cap gemini-4-hydrogen:medium:run
 agy/review/google/-/- gpt-6.2-sol:medium:run
 agy/review/google/-/cap gpt-6.2-sol:medium:run
-agy/review/google/S/- gpt-6.2-astra:medium:run
-agy/review/google/S/cap gpt-6.2-astra:medium:run
+agy/review/google/S/- gpt-6.3-astra:medium:run
+agy/review/google/S/cap gpt-6.3-astra:medium:run
 agy/review/google/B/- gpt-6.2-sol:low:run
 agy/review/google/B/cap gpt-6.2-sol:low:run
 agy/read/-/-/- gemini-4-hydrogen:low:run
 agy/read/-/-/cap gemini-4-hydrogen:low:run
-agy/read/-/S/- gpt-6.2-astra:medium:run
-agy/read/-/S/cap gpt-6.2-astra:medium:run
+agy/read/-/S/- gpt-6.3-astra:medium:run
+agy/read/-/S/cap gpt-6.3-astra:medium:run
 agy/read/-/B/- gemini-4-hydrogen:medium:run
 agy/read/-/B/cap gemini-4-hydrogen:medium:run
 agy/translate/-/-/- gemini-4-hydrogen:medium:run
 agy/translate/-/-/cap gemini-4-hydrogen:medium:run
-agy/translate/-/S/- gpt-6.2-astra:medium:run
-agy/translate/-/S/cap gpt-6.2-astra:medium:run
+agy/translate/-/S/- gpt-6.3-astra:medium:run
+agy/translate/-/S/cap gpt-6.3-astra:medium:run
 agy/translate/-/B/- gemini-4-hydrogen:medium:run
 agy/translate/-/B/cap gemini-4-hydrogen:medium:run
 """

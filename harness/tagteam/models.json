@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-11-21",
+  "updated": "2026-12-12",
   "grading": {
     "efforts": [
       "low",
@@ -40,7 +40,7 @@
         "claude-haiku-5-5:high",
         "claude-haiku-5-5:xhigh",
         "claude-haiku-5-5:max",
-        "gpt-6.2-astra:low",
+        "gpt-6.3-astra:low",
         "gpt-6.2-sol:low",
         "gpt-6.1-terra:low",
         "gpt-6-luna:low",
@@ -70,11 +70,11 @@
         "claude-sonnet-5-5:xhigh",
         "claude-sonnet-5-5:max",
         "claude-haiku-5-5:low",
-        "gpt-6.2-astra:low",
-        "gpt-6.2-astra:medium",
-        "gpt-6.2-astra:high",
-        "gpt-6.2-astra:xhigh",
-        "gpt-6.2-astra:max",
+        "gpt-6.3-astra:low",
+        "gpt-6.3-astra:medium",
+        "gpt-6.3-astra:high",
+        "gpt-6.3-astra:xhigh",
+        "gpt-6.3-astra:max",
         "gpt-6.2-sol:low",
         "gpt-6.2-sol:medium",
         "gpt-6.2-sol:high",
@@ -162,30 +162,30 @@
     },
     "openai": {
       "S": [
-        "gpt-6.2-astra:medium",
-        "gpt-6.2-astra:high"
+        "gpt-6.3-astra:medium",
+        "gpt-6.3-astra:high"
       ],
       "A": [
         "gpt-6.2-sol:medium",
         "gpt-6.2-sol:high",
-        "gpt-6.2-astra:medium",
-        "gpt-6.2-astra:high"
+        "gpt-6.3-astra:medium",
+        "gpt-6.3-astra:high"
       ],
       "B": [
         "gpt-6.2-sol:low",
+        "gpt-6.3-astra:low",
         "gpt-6.2-sol:medium",
         "gpt-6.2-sol:high",
-        "gpt-6.2-astra:low",
-        "gpt-6.2-astra:medium",
-        "gpt-6.2-astra:high"
+        "gpt-6.3-astra:medium",
+        "gpt-6.3-astra:high"
       ],
       "C": [
         "gpt-6.1-terra:medium",
         "gpt-6.1-terra:high",
         "gpt-6.2-sol:medium",
         "gpt-6.2-sol:high",
-        "gpt-6.2-astra:medium",
-        "gpt-6.2-astra:high"
+        "gpt-6.3-astra:medium",
+        "gpt-6.3-astra:high"
       ],
       "D": [
         "gpt-6-luna:medium",
@@ -245,6 +245,7 @@
       "claude-opus-5": "superseded by a registered newer version 2026-11-17"
     },
     "openai": {
+      "gpt-6.2-astra": "superseded by a registered newer version 2026-12-12",
       "gpt-6-astra": "superseded by a registered newer version 2026-11-23",
       "gpt-6.1-sol": "superseded by a registered newer version 2026-11-23",
       "gpt-6-sol": "superseded by a registered newer version 2026-11-23",
@@ -285,7 +286,7 @@
     "claude-haiku-5-5": {
       "vendor": "claude", "grades": {"low": null, "medium": "D", "high": "D", "xhigh": "D", "max": "D"}
     },
-    "gpt-6.2-astra": {
+    "gpt-6.3-astra": {
       "vendor": "openai", "grades": {"low": "B", "medium": "S", "high": "S", "xhigh": "S", "max": "S"}
     },
     "gpt-6.2-sol": {

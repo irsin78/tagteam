@@ -932,8 +932,8 @@ class RoleGuardTest(GuardCase):
                                                   "TAGTEAM: pin translate - grade D (hosts: all)"])  # D: grading.py's lowest
 
     def test_pin_notice_review_and_translate_pins_show_all(self):
-        self.local({"roles": {"review": {"model": "gpt-6.2-astra"}, "translate": {"vendor": "google"}}})
-        self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin review - gpt-6.2-astra (hosts: all)",
+        self.local({"roles": {"review": {"model": "gpt-6.3-astra"}, "translate": {"vendor": "google"}}})
+        self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin review - gpt-6.3-astra (hosts: all)",
                                                   "TAGTEAM: pin translate - google (hosts: all)"])
 
     def test_pin_notice_skips_invalid_entries(self):
