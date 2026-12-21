@@ -54,7 +54,7 @@ class AuthorOnlyForReviewTest(HostVendorBase):
                     self.assertOnHost(r)
 
     def test_grade_from_the_author_model_still_applies(self):
-        code, r = self.route("implement", "--author-model", "claude-fable-5-2", "--author-effort", "low", host="claude")
+        code, r = self.route("implement", "--author-model", "claude-fable-5-2", "--author-effort", "medium", host="claude")
         self.assertEqual((code, r["vendor"], r["grade"]), (0, "claude", "A"))
         self.assertIn("raised:grade:B->A", r["reason"])  # above the role's grade: stated like --grade
 
@@ -87,7 +87,7 @@ class PinScopeTest(HostVendorBase):
                 self.assertIn(" roles.implement pin (%s) not applied on host %s: add hosts to apply it." % (SOL, host),
                               r["notice"])
                 self.assertOnHost(r)
-        r = self.assertPick(self.route("implement", host="codex"), SOL, "low")
+        r = self.assertPick(self.route("implement", host="codex"), SOL, "medium")
         self.assertIn("user_override", r["reason"])
         self.assertNotIn("pin_other_vendor:implement", r["reason"])
         self.assertNotIn("not applied", r["notice"])
@@ -95,7 +95,7 @@ class PinScopeTest(HostVendorBase):
 
     def test_other_vendor_pin_with_hosts(self):
         self.local({"roles": {"implement": {"model": SOL, "hosts": ["claude"]}}})
-        r = self.assertPick(self.route("implement", host="claude"), SOL, "low")
+        r = self.assertPick(self.route("implement", host="claude"), SOL, "medium")
         self.assertOffHost(r, "claude", "roles.implement pin in models.local.json")
         r = self.route("implement", host="claude-desktop")[1]
         self.assertEqual(r["vendor"], "claude")
@@ -247,8 +247,7 @@ class OffHostCauseTest(HostVendorBase):
         # second review, finding 4: the base role can use openai; the task's google slot leads to the claude stand-in
         self.local({"plans": {"openai": "free", "google": "pro"},
                     "tasks": {"t": {"about": "x", "base": "implement", "vendor": "google"}},
-                    "models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
-                                                              "gemini-4-carbon")}})
+                    "models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-carbon", "gemini-helium")}})
         self.exhausted(claude=EXH)
         self.assertEqual(self.route("implement", host="codex")[1]["vendor"], "openai")
         code, r = self.go("--task", "t", "--json", "--host", "codex")
@@ -266,8 +265,7 @@ class OffHostCauseTest(HostVendorBase):
     def test_a_task_gets_no_credit_for_the_host_vendor_stand_in(self):
         # review finding 4: the task's google slot had nothing; claude's exhaustion branch picked the stand-in
         self.local({"tasks": {"t": {"about": "x", "base": "implement", "vendor": "google"}},
-                    "models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
-                                                              "gemini-4-carbon")}})
+                    "models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-carbon", "gemini-helium")}})
         self.exhausted(claude=EXH)
         code, r = self.go("--task", "t", "--json", "--host", "claude")
         self.assertEqual((code, r["model"]), (0, "claude-opus-5-5@agy"))
@@ -311,6 +309,7 @@ class OffHostCauseTest(HostVendorBase):
 class FreeHostVendorTest(HostVendorBase):
     """Decision B: a pinned role tries the host vendor first even on a free plan."""
 
+    # only ids of a retired model: nothing google can serve
     FLASH = {"google": {"ids": ["gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"]}}
 
     def test_free_host_vendor_with_a_usable_model(self):
@@ -360,12 +359,14 @@ class UnchangedNoticeTest(HostVendorBase):
     """Acceptance 5: a host vendor result has the notice of the router before this change, byte for byte."""
 
     FROZEN = {
-        ("claude", "design"): "design -> claude-fable-5-2 (low, claude, grade A) via subagent designer, host=claude.",
+        # regenerated 2026-12-21: with the AA Index v5.1 floors the A pick is Fable medium (the designer pin followed it)
+        ("claude", "design"): "design -> claude-fable-5-2 (medium, claude, grade A) via subagent designer, host=claude.",
         ("claude", "implement"): "implement -> claude-opus-5-5 (medium, claude, grade B) via subagent implementer, host=claude.",
         ("claude-desktop", "implement"): "implement -> claude-opus-5-5 (medium, claude, grade B) via session, "
                                          "host=claude-desktop. Check orchestrator cap.",
         ("codex", "read"): "read -> gpt-6.1-terra (medium, openai, grade C) via subagent reader, host=codex.",
-        ("agy", "implement"): "implement -> gemini-4-hydrogen (medium, google, grade B) via run.py, host=agy.",
+        # regenerated 2026-12-21: Gemini Helium replaced the retired Hydrogen as google's B pick (AA Index v5.1)
+        ("agy", "implement"): "implement -> gemini-helium (medium, google, grade B) via run.py, host=agy.",
     }
 
     def test_frozen_notices(self):

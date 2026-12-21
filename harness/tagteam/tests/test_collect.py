@@ -96,9 +96,9 @@ class CollectTest(unittest.TestCase):
         self.assertTrue(all("ultra" not in i["efforts"] for i in info.values()))
         self.assertIn("max", info["gpt-6.1-sol"]["efforts"])
         ids, info = mc.parse_agy(read(os.path.join(FIX, "agy_models.txt")))
-        self.assertEqual(len(ids), 6)  # banner line ignored
-        self.assertEqual(sorted(info["gemini-3.8-flash"]["efforts"]), ["high", "low", "medium"])
-        self.assertEqual(info["gemini-3.8-flash"]["label"], "Gemini 3.8 Flash")
+        self.assertEqual(len(ids), 7)  # banner line ignored
+        self.assertEqual(sorted(info["gemini-helium"]["efforts"]), ["high", "low", "medium", "xhigh"])
+        self.assertEqual(info["gemini-helium"]["label"], "Gemini Helium")
         self.assertEqual(info["gpt-oss-120b"]["efforts"], ["medium"])
         self.assertEqual(info["claude-sonnet-4-6"]["efforts"], [])
 
@@ -133,18 +133,18 @@ class CollectTest(unittest.TestCase):
         gids, ginfo = mc.parse_agy(read(os.path.join(FIX, "agy_models.txt")))
         gby = {(c["kind"], c.get("model") or c.get("id")) for c in mc.compare(
             "google", {"ids": gids, "models": ginfo}, self.models,
-            {"available": {"google": {"ids": ["gemini-4-argon-high"]}}})}
-        self.assertIn(("no_longer_available", "gemini-4-argon"), gby)
-        self.assertNotIn(("missing_registered", "gemini-4-argon"), gby)  # free-tier lists omit it
+            {"available": {"google": {"ids": ["gemini-4-carbon-high"]}}})}
+        self.assertIn(("no_longer_available", "gemini-4-carbon"), gby)
+        self.assertNotIn(("missing_registered", "gemini-4-carbon"), gby)  # free-tier lists omit it
 
-    ORCH = "gemini-pro-orchestrator-argon"
+    ORCH = "gemini-pro-orchestrator"
 
     def agy_listing(self, *extra_lines):
         lines = read(os.path.join(FIX, "agy_models.txt")).rstrip("\n").split("\n") + list(extra_lines)
         return mc.parse_agy("\n".join(lines))
 
     def test_an_orchestrator_id_is_never_a_new_model(self):
-        ids, info = self.agy_listing(self.ORCH + "\tOrchestrator (Argon)")
+        ids, info = self.agy_listing(self.ORCH + "\tOrchestrator (Carbon)")
         self.assertIn(self.ORCH, ids)
         listing = {"ids": ids, "models": info}
         kinds = [(c["kind"], c.get("id") or c.get("model")) for c in mc.compare("google", listing, self.models, {})]
@@ -194,7 +194,7 @@ class CollectTest(unittest.TestCase):
     def test_a_full_run_lists_the_orchestrator_as_available_but_proposes_nothing_for_it(self):
         path = os.path.join(self.tmp, "agy_orch.txt")
         with open(path, "w", encoding="utf-8") as f:
-            f.write(read(os.path.join(FIX, "agy_models.txt")).rstrip("\n") + "\n" + self.ORCH + "\tOrchestrator (Argon)\n")
+            f.write(read(os.path.join(FIX, "agy_models.txt")).rstrip("\n") + "\n" + self.ORCH + "\tOrchestrator (Carbon)\n")
         code, prop = self.collect(google=self.cli(path))
         self.assertEqual(code, 0)
         self.assertIn(self.ORCH, prop["available"]["google"]["ids"])
@@ -423,8 +423,18 @@ class AAParserTest(unittest.TestCase):
             status, body = mc.fetch_aa(AA_KEY, 5)
         self.assertEqual([page for page, _, _ in fake.calls], [1, 2])
         self.assertEqual(status["status"], "ok")
-        self.assertEqual(body["index_version"], 5)
+        self.assertEqual(body["index_version"], 5.1)
         self.assertTrue(mc.aa_entries(body["rows"]))
+
+    def test_index_version_must_be_a_number(self):
+        for incorrect in (None, "5.1", True, float("nan"), [5.1]):
+            with self.subTest(version=incorrect):
+                first, second = aa_fixture(1), aa_fixture(2)
+                first["intelligence_index_version"] = second["intelligence_index_version"] = incorrect
+                with mock.patch.object(mc, "aa_fetch_page", FakeAA([first, second])):
+                    status, body = mc.fetch_aa(AA_KEY, 5)
+                self.assertIn("Index version", status["detail"])
+                self.assertIsNone(body)
 
     def test_effort_parser_uses_the_named_effort_and_preserves_missing_metrics(self):
         rows = [{"slug": "demo-xhigh", "name": "Demo (xhigh, mode)", "evaluations": {}},
@@ -436,7 +446,7 @@ class AAParserTest(unittest.TestCase):
 
     def test_malformed_nested_rows_fail_as_one_fetch(self):
         data = {"data": [{"slug": "demo-high", "name": "Demo (high)", "evaluations": ["broken"]}],
-                "intelligence_index_version": 5,
+                "intelligence_index_version": 5.1,
                 "pagination": {"page": 1, "total_pages": 1, "has_more": False}}
         with mock.patch.object(mc, "aa_fetch_page", return_value=(data, {})):
             status, body = mc.fetch_aa(AA_KEY, 5)
@@ -445,7 +455,7 @@ class AAParserTest(unittest.TestCase):
 
     def test_page_cap_rejects_partial_results(self):
         def page(number, *_):
-            return ({"data": [{"slug": "demo"}], "intelligence_index_version": 5,
+            return ({"data": [{"slug": "demo"}], "intelligence_index_version": 5.1,
                      "pagination": {"page": number, "total_pages": mc.AA_MAX_PAGES + 1, "has_more": True}}, {})
         with mock.patch.object(mc, "aa_fetch_page", side_effect=page) as fetch:
             status, body = mc.fetch_aa(AA_KEY, 5)

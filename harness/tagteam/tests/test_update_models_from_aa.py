@@ -28,7 +28,7 @@ def row(name="GPT 6.2 Sol", slug="gpt-6-2-sol", creator="OpenAI", effort="Low", 
     }
 
 
-def page(rows, version=5, number=1, total=1, more=False):
+def page(rows, version=5.1, number=1, total=1, more=False):
     return ({"data": rows, "intelligence_index_version": version,
              "pagination": {"page": number, "page_size": 100, "total_pages": total, "has_more": more}}, {})
 
@@ -69,9 +69,9 @@ class ManualUpdateTest(unittest.TestCase):
         first = self.path.read_bytes()
         stamp = self.path.stat().st_mtime_ns
         override = json.loads(first)
-        self.assertEqual(override["grades"], {"gpt-6.2-sol": {"low": "S"}})
+        self.assertEqual(override["grades"], {"gpt-6.2-sol": {"low": "A"}})  # S is only for the top model
         self.assertEqual(set(override["defaults"]), {"openai"})
-        self.assertEqual(override["defaults"]["openai"]["S"][0], "gpt-6.2-sol:low")
+        self.assertEqual(override["defaults"]["openai"]["A"][0], "gpt-6.2-sol:low")
         for forbidden in ("sample-secret", "0.13", '"index"', '"cost"'):
             self.assertNotIn(forbidden, out + first.decode())
         self.assertFalse((self.home / "cache" / "aa.json").exists())
@@ -104,7 +104,11 @@ class ManualUpdateTest(unittest.TestCase):
         prior = b'{"schema":1,"base_fingerprint":"' + grading.base_fingerprint(self.models).encode() + b'"}'
         self.path.write_bytes(prior)
         for payload, handler, detail in (
-                (page([row()], version=6), None, "Index v5"),
+                (page([row()], version=6), None, "Index v5.1"),
+                (page([row()], version=5), None, "Index v5.1"),
+                (page([row()], version="5.1"), None, "Index version"),
+                (page([row()], version=True), None, "Index version"),
+                (page([row()], version=None), None, "Index version"),
                 (page([row(creator="Other")]), None, "no scored cells"),
                 (None, OSError("sample-secret network failure"), "network failure"),
                 (None, [page([row()], number=1, total=2, more=True), ValueError("missing second page")],
@@ -156,13 +160,16 @@ class ManualUpdateTest(unittest.TestCase):
         self.assertIn("grades.gpt-6.2-sol.unexpected", stderr.getvalue())
 
     def test_plan_inference_uses_installed_grades(self):
-        effective = deepcopy(self.models)
-        effective["models"]["gemini-3.8-flash"]["grades"]["low"] = "B"
+        # every registered Google model reaches B somewhere, so the test registers its own model below B
+        installed = deepcopy(self.models)
+        installed["models"]["gemini-sample-flash"] = {"vendor": "google", "grades": {"low": None, "medium": None}}
+        effective = deepcopy(installed)
+        effective["models"]["gemini-sample-flash"]["grades"]["low"] = "B"
         router = route.Router(effective, {"available": {"google": {
-            "ids": ["gemini-3.8-flash-low"], "checked": route.now().date().isoformat()}}}, {},
-            installed=self.models)
+            "ids": ["gemini-sample-flash-low"], "checked": route.now().date().isoformat()}}}, {},
+            installed=installed)
         self.assertEqual(router.plan("google"), "free")
-        self.assertEqual(router.cell_grade("gemini-3.8-flash", "low"), "B")
+        self.assertEqual(router.cell_grade("gemini-sample-flash", "low"), "B")
 
 
 if __name__ == "__main__":

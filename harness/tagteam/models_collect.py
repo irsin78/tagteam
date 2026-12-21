@@ -24,6 +24,7 @@ import contextlib
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -360,7 +361,8 @@ def fetch_aa(key, timeout):
                 raise ValueError("inconsistent AA pagination metadata on page %d" % page)
             total = count
             page_version = data.get("intelligence_index_version")
-            if type(page_version) is not int or (version is not None and version != page_version):
+            if type(page_version) not in (int, float) or not math.isfinite(page_version) \
+                    or (version is not None and version != page_version):
                 raise ValueError("missing or inconsistent AA Index version on page %d" % page)
             version = page_version
             rows += data["data"]

@@ -359,11 +359,11 @@ them to the shipped values. Each one pins its host vendor's grade pick for the r
 
 | Host | Name | Model, effort | Tools or limits |
 |---|---|---|---|
-| Claude | `designer` | `claude-fable-5-2`, low | Read, Grep, Glob, Write; writes one design document |
+| Claude | `designer` | `claude-fable-5-2`, medium | Read, Grep, Glob, Write; writes one design document |
 | Claude | `implementer` | `claude-opus-5-5`, medium | Read, Write, Edit, Bash, Grep, Glob |
 | Claude | `reader` | `claude-sonnet-5-5`, medium | Read, Grep, Glob, Bash; read-only |
-| Codex | `designer` | `gpt-6.2-sol`, medium | `.codex/agents/designer.toml`; writes one design document |
-| Codex | `implementer` | `gpt-6.2-sol`, low | `.codex/agents/implementer.toml` |
+| Codex | `designer` | `gpt-6.3-astra`, medium | `.codex/agents/designer.toml`; writes one design document |
+| Codex | `implementer` | `gpt-6.2-sol`, medium | `.codex/agents/implementer.toml` |
 | Codex | `reader` | `gpt-6.1-terra`, medium | `.codex/agents/reader.toml` |
 
 A review by another vendor goes through the launcher (section 7); the router says which to use (`launch.kind`, section 5).
@@ -394,17 +394,17 @@ Details per operation and the limits: [hosts.md](../harness/skills/cycle/hosts.m
    call). Recovery if the hooks misbehave: section 1.3.
 2. Start `agy` **interactively** in the project and pick the built-in "Orchestrator" model. A headless `agy -p` cannot
    orchestrate: it waits only three minutes for a background command. The built-in Orchestrator has more than one id
-   (agy 1.5.20 lists `gemini-pro-orchestrator-neon` "Orchestrator (Neon)", `gemini-pro-orchestrator` "Orchestrator
-   (Carbon)" and `gemini-pro-orchestrator-argon` "Orchestrator (Argon)"; in 1.5.12 the interactive model list offered one entry). The orchestrator passes `--host agy
+   (agy 1.6.1 lists `gemini-pro-orchestrator-neon` "Orchestrator (Neon)" and `gemini-pro-orchestrator` "Orchestrator
+   (Carbon)"; 1.5.20 also listed `gemini-pro-orchestrator-argon`; in 1.5.12 the interactive model list offered one entry). The orchestrator passes `--host agy
    --orchestrator-model <the id of its own conversation>` to the router, for example `gemini-pro-orchestrator-neon`.
    It takes it from `<state folder>/agy-models.jsonl`: the most recent non-executor line with its conversation id (`cid`,
    the `ANTIGRAVITY_CONVERSATION_ID` of its shell), ignoring execution models such as `gemini-flash-worker-agy`. If it
-   matches an `orchestrators` id in `models.json` (or short planner label `neon`/`argon`/`carbon` ->
-   `gemini-pro-orchestrator-neon`/`-argon`/`gemini-pro-orchestrator`), it passes that built-in id with no
+   matches an `orchestrators` id in `models.json` (or short planner label `neon`/`carbon` ->
+   `gemini-pro-orchestrator-neon`/`gemini-pro-orchestrator`), it passes that built-in id with no
    `--orchestrator-effort` (giving one is a usage error, exit 2); if it is a registered model with a trailing `-<effort>`
    suffix (e.g. `gemini-4-neon-high`), it splits it into `--orchestrator-model gemini-4-neon --orchestrator-effort high`.
-   `agy models` lists the Orchestrator ids but not which one is selected. The router compares Neon as `gemini-4-neon:high`,
-   Argon as `gemini-4-argon:high`, and Carbon as `gemini-4-carbon:high`, an assumption, and says so in the notice. Your
+   `agy models` lists the Orchestrator ids but not which one is selected. The router compares Neon as `gemini-4-neon:high`
+   and Carbon as `gemini-4-carbon:high`, an assumption, and says so in the notice. Your
    account must list the model (`agy models`); some accounts do not.
 3. Every worker is a `run.py` run (the router returns `run` for every role on agy), started by the orchestrator's shell
    command. Which worker vendor does what is the router's decision as on any host. A review starts from the author's grade, as on any host.
@@ -560,7 +560,7 @@ Exit codes: 0 chosen; 2 usage or configuration error; 3 no independent reviewer 
 model.
 
 **agy host.** `--host agy` returns `launch.kind` `run` for every role. A review there starts from the author's grade, as on any
-host. `--orchestrator-model gemini-pro-orchestrator-neon` (or another built-in id: `-argon`, `gemini-pro-orchestrator`) names a model of the
+host. `--orchestrator-model gemini-pro-orchestrator-neon` (or the other built-in id, `gemini-pro-orchestrator`) names a model of the
 `orchestrators` block of `models.json`: the router compares it as that entry's `compare_as` model and effort, appends `Orchestrator compared as
 gemini-4-neon high (assumed, not measured).` (for Neon) to the notice, and takes no `--orchestrator-effort` (exit 2). `run.py` refuses
 that id (`not registered`): it can orchestrate, not be launched. On Claude hosts a missing `--orchestrator-effort` falls back
@@ -574,7 +574,7 @@ to `CLAUDE_EFFORT` for the native session cap; on other hosts it does not, since
 | `pool` | the quota the model draws on; default: the `vendor`. The key in `exhausted.json` |
 | `cli_id` | the name the vendor's CLI knows the model by; default: the id. `run.py` passes it, with the effort, through the vendor's `model_arg` |
 | `fallback_only` | `true`: the router never picks it in the normal way, only as a stand-in (below) |
-| `min_plan` | `free`, `pro` or `ultra` (default `free`): the lowest plan of the vendor that offers the model (section 5.2). `gemini-4-carbon` and `gemini-4-argon` are `pro`: agy (1.5.20) lists them on the Google Pro plan, not on the free tier |
+| `min_plan` | `free`, `pro` or `ultra` (default `free`): the lowest plan of the vendor that offers the model (section 5.2). `gemini-4-carbon` is `pro`: agy (1.5.20) lists it on the Google Pro plan, not on the free tier |
 
 agy has **two quotas**: one for Google's models and one for other companies' models. The two Claude models agy serves from another
 company are registered as `claude-opus-5-5@agy` and `claude-sonnet-5-5@agy` (`vendor` google, `maker` claude, `pool`
@@ -585,7 +585,7 @@ usage. A role or task can explicitly pin a higher effort. An unknown effort is a
 
 **Grades.** Grades belong to a model at a specific effort. Each model's `grades` object maps efforts to grades S through D
 or `null` for an ungraded cell. `defaults.<vendor>.<grade>` lists candidates in priority order, using strings such as
-`gpt-6.2-sol:low`. Put one candidate on each line so a Git diff shows priority changes. Keep the registry and ladder order
+`gpt-6.2-sol:medium`. Put one candidate on each line so a Git diff shows priority changes. Keep the registry and ladder order
 when editing because routing uses both. Distributions ship this baseline in `models.json`.
 
 **Project routing settings.** An optional `.claude/tagteam/models.override.json` can override grades and candidate lists
@@ -678,7 +678,7 @@ fresh `available` list (from `agy models`): an id of a `min_plan: ultra` model m
 `pro`, otherwise (an empty list included) `free`. Pro-class is read from `models.json`: the built-in orchestrator ids
 (`orchestrators`) and every effort of a model that reaches grade B at some effort. With no fresh list (missing, or `checked` older
 than 3 days, in the future or unreadable) nothing can be inferred and google counts as `free`: models that need `pro` or `ultra`
-(Carbon and Argon, `pro`) drop out, and google moves last in the default order (on `--host agy` it stays first for `design`, `implement`
+(Carbon, `pro`) drop out, and google moves last in the default order (on `--host agy` it stays first for `design`, `implement`
 and `read`). The route's `reason` gets `plan_free_last:google` (not in that host-first case), with
 `plan_inferred_free:google` when it is the inference (also in the host-first case), and `available_stale:<vendor>` for a stale list. A list that is
 missing or stale still counts as offering everything to a vendor whose plan is named or is `pro`. The daily machine job keeps
@@ -751,7 +751,7 @@ Runs one worker through another vendor's CLI.
     python3 .claude/tagteam/run.py --wait ID [--secs N]
 
 The router prints the first command ready to fill in; `--status` and `--wait` look a run up (below). A model that another vendor's CLI serves (`<name>@agy`) is registered under the CLI's vendor `google` and run as its `cli_id`;
-the `ACTUAL_MODEL` check reads agy's display name with the effort word in any letter case (`Gemini 4 Hydrogen (XHigh)` for
+the `ACTUAL_MODEL` check reads agy's display name with the effort word in any letter case (`Gemini Helium (XHigh)` for
 `xhigh`). Checks before the run (exit 2 on failure): the process is not itself a
 launcher worker (`HARNESS_DELEGATE_RUN=1`), the model is registered for the vendor, the effort is one of its `grades`, a
 Google model has a `label`, the CLI exists, the prompt file is readable. The prompt gets the marker line `HARNESS ROLE:
@@ -957,6 +957,15 @@ model list differences, such as new CLI models or missing registered ones. Exit 
 Use this update when you need to revise the grades or selection order in an installed project before a new baseline is
 available from tagteam. It uses the [Artificial Analysis Data API](https://artificialanalysis.ai/) for the registered model
 and effort pairs. The same Python command works across supported hosts.
+
+The script accepts only Intelligence Index v5.1. A cell gets the highest grade whose minimum its score reaches and whose
+`grading.excluded` list in `models.json` does not name it: S 58, A 54, B 40, C 28, D without a minimum. The exclusions are
+explicit cells: S is only for each maker's top model (Claude Fable 5.2, GPT 6.3 Astra, Gemini 4 Carbon); B needs Claude
+Opus 5.5 or GPT 6.2 Sol or stronger; C excludes each maker's bottom model, Claude and OpenAI low, and Google's own models;
+D is only the bottom Claude or OpenAI model above low. With the 2026-12-20 measurements no Google cell reaches S either
+(Carbon high scores 55), so at present Google's own models offer no S, C or D, and such a request normally goes to another
+vendor. The agy stand-in `claude-sonnet-5-5@agy` (`fallback_only`) still qualifies for C, so it can serve a C request under
+the stand-in conditions of section 5 (a used-up quota).
 
 Get an Artificial Analysis API key and set `TAGTEAM_AA_API_KEY` in the terminal where you will run the command. In
 PowerShell use `$env:TAGTEAM_AA_API_KEY = '<key>'`. In a POSIX shell use `export TAGTEAM_AA_API_KEY='<key>'`.

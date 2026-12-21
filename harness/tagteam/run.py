@@ -902,7 +902,7 @@ def detect_exhausted(vendor, code, out, err, data, skip=frozenset()):
 
 
 def agy_label_matches(found, label, effort):
-    """agy shows "Gemini 4 Hydrogen (XHigh)": the model name exactly, the effort word in any case."""
+    """agy shows "Gemini Helium (XHigh)": the model name exactly, the effort word in any case."""
     m = re.fullmatch(r"(.*) \(([^()]*)\)", found)
     return bool(m) and m.group(1) == label and m.group(2).lower() == effort.lower()
 

@@ -128,36 +128,36 @@ class RouteBase(unittest.TestCase):
 
 class RouteTest(RouteBase):
     def test_defaults_host_claude_desktop(self):
-        r = self.assertPick(self.route("design"), "claude-fable-5-2", "low", "session")
+        r = self.assertPick(self.route("design"), "claude-fable-5-2", "medium", "session")
         self.assertIn("Check orchestrator cap", r["notice"])
         self.assertIn("host=claude-desktop", r["notice"])
         self.assertEqual(r["grade"], "A")
-        self.assertEqual(r["launch"], {"kind": "session", "model": "claude-fable-5-2", "effort": "low",
+        self.assertEqual(r["launch"], {"kind": "session", "model": "claude-fable-5-2", "effort": "medium",
                                        "also": {"kind": "subagent", "host": "claude", "agent": "designer"}})
         self.assertPick(self.route("implement"), "claude-opus-5-5", "medium", "session")
-        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.2-sol", "medium", "run")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.3-astra", "medium", "run")
         self.assertIn("--read-only", r["launch"]["command"])
         self.assertNotIn("escalate", r["launch"])
         self.assertIn("author_vendor_excluded:claude", r["reason"])
         self.assertIn("differs from author vendor claude", r["notice"])
         r = self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium", "session")
         self.assertEqual(r["grade"], "C")
-        r = self.assertPick(self.route("translate"), "gemini-4-hydrogen", "medium", "run")
+        r = self.assertPick(self.route("translate"), "gemini-helium", "medium", "run")
         self.assertNotIn("--read-only", r["launch"]["command"])
 
     def test_run_launch_names_the_interpreter_that_runs_the_router(self):
         # a bare "python" does not exist on a default macOS; sys.executable exists wherever route.py ran
         for host in ("claude-desktop", "codex"):
-            r = self.assertPick(self.route("translate", host=host), "gemini-4-hydrogen", "medium", "run")
+            r = self.assertPick(self.route("translate", host=host), "gemini-helium", "medium", "run")
             self.assertEqual(r["launch"]["command"][:2], [sys.executable, ".claude/tagteam/run.py"])
 
     def test_defaults_host_codex(self):
-        r = self.assertPick(self.route("implement", host="codex"), "gpt-6.2-sol", "low", "subagent")
+        r = self.assertPick(self.route("implement", host="codex"), "gpt-6.2-sol", "medium", "subagent")
         self.assertEqual(r["launch"], {"kind": "subagent", "host": "codex", "agent": "implementer", "fork_turns": "none"})
-        r = self.assertPick(self.route("design", host="codex"), "gpt-6.2-sol", "medium", "subagent")
+        r = self.assertPick(self.route("design", host="codex"), "gpt-6.3-astra", "medium", "subagent")
         self.assertEqual(r["launch"]["agent"], "designer")
         r = self.assertPick(self.route("review", "--author-vendor", "openai", host="codex"),
-                            "claude-fable-5-2", "low", "run")
+                            "claude-fable-5-2", "medium", "run")
         self.assertEqual((r["vendor"], r["launch"]["escalate"]), ("claude", True))
         r = self.assertPick(self.route("read", host="codex"), "gpt-6.1-terra", "medium", "subagent")
         self.assertEqual(r["launch"]["agent"], "reader")
@@ -166,7 +166,7 @@ class RouteTest(RouteBase):
         self.local({"roles": {"implement": {"model": "claude-opus-5-5", "effort": "xhigh"}}})
         r = self.assertPick(self.route("implement"), "claude-opus-5-5", "xhigh")
         self.assertEqual(r["reason"], ["user_override"])
-        self.assertEqual(r["grade"], "S")  # grade of the chosen pair, not of the role
+        self.assertEqual(r["grade"], "A")  # grade of the chosen pair, not of the role
         self.local({"roles": {"implement": {"model": "claude-opus-5-5"}}})
         self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")  # lowest effort that qualifies for the grade
         self.local({"roles": {"implement": {"model": "claude-opus-5-5"}},
@@ -176,7 +176,7 @@ class RouteTest(RouteBase):
 
     def test_override_same_vendor_as_author(self):
         self.local({"roles": {"review": {"model": "claude-opus-5-5"}}})
-        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.2-sol", "medium")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.3-astra", "medium")
         self.assertIn("override_same_vendor_as_author", r["reason"])
 
     def test_review_override_grade_mismatch_is_flagged(self):
@@ -238,13 +238,14 @@ class RouteTest(RouteBase):
 
     def test_plans(self):
         self.local({"plans": {"claude": "none"}})
-        self.assertPick(self.route("implement"), "gpt-6.2-sol", "low", "run")
+        self.assertPick(self.route("implement"), "gpt-6.2-sol", "medium", "run")
         self.local({"plans": {"openai": "free"}})
-        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gemini-4-neon", "medium", "run")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gemini-4-neon", "high", "run")
         self.assertIn("plan_free_last:openai", r["reason"])
         self.local({"plans": {"google": "free"}})
-        self.assertPick(self.route("translate"), "gemini-4-hydrogen", "medium", "run")
+        self.assertPick(self.route("translate"), "gemini-helium", "medium", "run")
 
+    # a list with only ids no registered model has (Flash was retired): no Pro-class id, and nothing google can serve
     FLASH_ONLY = {"google": {"ids": ["gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"]}}
 
     def agy_implement(self, local):
@@ -252,19 +253,19 @@ class RouteTest(RouteBase):
         return self.route("implement", host="agy")[1]
 
     def agy_read(self, local):
-        """Flash qualifies for no grade (C excludes each maker's bottom model, google has no D): a flash-only list offers
-        google nothing, so read goes to the next vendor; the reasons still show how google's plan was judged."""
+        """Google's own models have no C and Flash is not registered: read on agy goes to the next vendor; the reasons
+        still show how google's plan was judged."""
         self.local(local)
         return self.route("read", host="agy")[1]
 
     def test_no_plans_means_availability_decides(self):
         r = self.agy_implement({})  # nothing in models.local.json: every vendor with a CLI is usable, google first on agy
-        self.assertPick((0, r), "gemini-4-hydrogen", "medium")
+        self.assertPick((0, r), "gemini-helium", "medium")
         self.assertNotIn("plan_inferred_free:google", r["reason"])
         r = self.agy_implement({"plans": {}, "available": {"openai": {"ids": ["gpt-6.1-terra"]}}})  # an empty plans object is the same
-        self.assertPick((0, r), "gemini-4-hydrogen", "medium")
-        r = self.agy_implement({"available": {"google": {"ids": ["gemini-4-hydrogen-medium"]}}})  # a Pro-class id is offered
-        self.assertPick((0, r), "gemini-4-hydrogen", "medium")
+        self.assertPick((0, r), "gemini-helium", "medium")
+        r = self.agy_implement({"available": {"google": {"ids": ["gemini-helium-medium"]}}})  # a Pro-class id is offered
+        self.assertPick((0, r), "gemini-helium", "medium")
         self.assertNotIn("plan_free_last:google", r["reason"])
 
     def test_pro_and_max_are_the_same_plan(self):
@@ -277,16 +278,16 @@ class RouteTest(RouteBase):
 
     def test_google_is_inferred_free_when_its_list_has_no_pro_model(self):
         r = self.agy_implement({"available": self.FLASH_ONLY})
-        self.assertPick((0, r), "gpt-6.2-sol", "low")  # google stays first on its own host, but offers no grade B
+        self.assertPick((0, r), "gpt-6.2-sol", "medium")  # google stays first on its own host, but offers no grade B
         self.assertNotIn("plan_free_last:google", r["reason"])
         self.assertIn("plan_inferred_free:google", r["reason"])
         self.assertEqual(r["off_host_cause"], "google plan free")
 
     def test_google_is_not_inferred_free_with_a_pro_model_or_orchestrator_id(self):
-        for ids, vendor in ((["gemini-3.8-flash-high", "gemini-4-argon-high"], "google"),
-                            (["gemini-3.8-flash-high", "gemini-4-hydrogen-low"], "google"),
-                            (["gemini-3.8-flash-high", "gemini-pro-orchestrator-neon"], "openai"),  # flash serves no grade
-                            (["gemini-3.8-flash-high", "gemini-pro-orchestrator-argon"], "openai"),
+        # google's own models have no C, so read goes to openai in every case; the reasons show the plan judgement
+        for ids, vendor in ((["gemini-3.8-flash-high", "gemini-4-carbon-high"], "openai"),
+                            (["gemini-3.8-flash-high", "gemini-helium-low"], "openai"),  # an effort with no grade still counts
+                            (["gemini-3.8-flash-high", "gemini-pro-orchestrator-neon"], "openai"),
                             (["gemini-3.8-flash-high", "gemini-pro-orchestrator"], "openai")):
             with self.subTest(ids):
                 r = self.agy_read({"available": {"google": {"ids": ids}}})
@@ -304,7 +305,7 @@ class RouteTest(RouteBase):
         self.assertFalse([x for x in r["reason"] if x.startswith("plan_")], r["reason"])
 
     def test_no_fresh_list_and_no_named_plan_means_free_for_google_only(self):
-        for avail in ({}, {"google": {}}, {"google": {"ids": "x"}}, {"google": {"checked": "2020-01-01", "ids": ["gemini-4-hydrogen-high"]}}):
+        for avail in ({}, {"google": {}}, {"google": {"ids": "x"}}, {"google": {"checked": "2020-01-01", "ids": ["gemini-helium-high"]}}):
             with self.subTest(avail):
                 self.local({"available": avail}, stamp=False, plan_default=False)
                 r = self.route("implement", host="agy")[1]
@@ -339,27 +340,27 @@ class RouteTest(RouteBase):
             r = self.agy_implement({"available": {"google": {"checked": self.days_ago(days), "ids": flash}}})  # fresh: free is inferred
             self.assertIn("plan_inferred_free:google", r["reason"])
             self.assertNotIn("available_stale:google", r["reason"])
-            self.assertPick((0, r), "gpt-6.2-sol", "low")
+            self.assertPick((0, r), "gpt-6.2-sol", "medium")
         for checked in (self.days_ago(4), self.days_ago(15), "2020-01-01", None, "yesterday", 5, self.days_ago(-1), self.days_ago(-30)):
             with self.subTest(checked):
-                # stale Flash-only, plan named pro: nothing inferred from the list, Hydrogen counts as offered
+                # stale Flash-only, plan named pro: nothing inferred from the list, Helium counts as offered
                 self.local({"plans": {"google": "pro"}, "available": {"google": {"checked": checked, "ids": flash}}}, stamp=False)
                 code, r = self.route("implement", host="agy")
-                self.assertPick((code, r), "gemini-4-hydrogen", "medium")
+                self.assertPick((code, r), "gemini-helium", "medium")
                 self.assertIn("available_stale:google", r["reason"])
                 self.assertFalse([x for x in r["reason"] if x.startswith(("plan_free_last", "plan_inferred_free"))], r["reason"])
                 # the same list with no plan named: unknown plan is free, but google stays first on agy for implement
                 self.local({"available": {"google": {"checked": checked, "ids": flash}}}, stamp=False, plan_default=False)
                 code, r = self.route("implement", host="agy")
-                self.assertPick((code, r), "gemini-4-hydrogen", "medium")
+                self.assertPick((code, r), "gemini-helium", "medium")
                 self.assertIn("available_stale:google", r["reason"])
                 self.assertIn("plan_inferred_free:google", r["reason"])
         self.local({"plans": {"google": "pro"}, "available": {"google": {"checked": "2020-01-01", "ids": []}}}, stamp=False)  # stale empty: all offered
-        self.assertPick(self.route("implement", host="agy"), "gemini-4-hydrogen", "medium")
+        self.assertPick(self.route("implement", host="agy"), "gemini-helium", "medium")
         self.local({"plans": {"google": "pro"}, "available": {"google": {"ids": flash}}}, stamp=False)  # no date at all
         code, r = self.route("implement", host="agy")
         self.assertIn("available_stale:google", r["reason"])
-        self.assertPick((code, r), "gemini-4-hydrogen", "medium")
+        self.assertPick((code, r), "gemini-helium", "medium")
 
     def test_a_fresh_empty_list_still_offers_nothing_and_a_missing_list_everything(self):
         self.local({"available": {"google": {"checked": self.days_ago(0), "ids": []}}}, stamp=False)
@@ -371,31 +372,31 @@ class RouteTest(RouteBase):
         self.assertNotIn("available_stale:google", r["reason"])
 
     def test_a_stale_list_does_not_hide_a_pinned_model_either(self):
-        pin = {"roles": {"implement": {"model": "gemini-4-hydrogen", "effort": "medium"}}}
+        pin = {"roles": {"implement": {"model": "gemini-helium", "effort": "medium"}}}
         self.local(dict(pin, available={"google": {"checked": "2020-01-01", "ids": ["gemini-3.8-flash-low"]}}), stamp=False)
         r = self.route("implement", host="agy")[1]
-        self.assertEqual(r["model"], "gemini-4-hydrogen")
+        self.assertEqual(r["model"], "gemini-helium")
         self.assertNotIn("override_unusable", r["reason"])
         self.local(dict(pin, available={"google": {"checked": self.days_ago(0), "ids": ["gemini-3.8-flash-low"]}}))
         self.assertIn("override_unusable", self.route("implement", host="agy")[1]["reason"])  # a fresh list still rules
 
     def test_none_excludes_a_vendor_even_with_a_pro_list(self):
-        r = self.agy_implement({"plans": {"google": "none"}, "available": {"google": {"ids": ["gemini-4-argon-high"]}}})
+        r = self.agy_implement({"plans": {"google": "none"}, "available": {"google": {"ids": ["gemini-4-carbon-high"]}}})
         self.assertNotEqual(r["vendor"], "google")
 
     def test_over_cap_by_model_order_and_effort(self):
         # every A pair is over the cap of Sonnet high: still picked, launched through run.py
         r = self.assertPick(self.route("design", "--orchestrator-model", "claude-sonnet-5-5",
-                                       "--orchestrator-effort", "high"), "claude-fable-5-2", "low", "run")
+                                       "--orchestrator-effort", "high"), "claude-fable-5-2", "medium", "run")
         self.assertIn("native_model_cap", r["reason"])
         self.assertEqual(r["launch"]["command"][r["launch"]["command"].index("--vendor") + 1], "claude")
         # Opus high: Fable (earlier in models.json) is over the cap; the pick stays the grade's cell, launched through run.py
         r = self.assertPick(self.route("design", "--orchestrator-model", "claude-opus-5-5",
-                                       "--orchestrator-effort", "high"), "claude-fable-5-2", "low", "run")
+                                       "--orchestrator-effort", "high"), "claude-fable-5-2", "medium", "run")
         self.assertIn("native_model_cap", r["reason"])
         # a later model is not over the cap; Fable keeps its place
         self.assertPick(self.route("design", "--orchestrator-model", "claude-fable-5-2",
-                                   "--orchestrator-effort", "xhigh"), "claude-fable-5-2", "low", "session")
+                                   "--orchestrator-effort", "xhigh"), "claude-fable-5-2", "medium", "session")
         # a model earlier in models.json than the orchestrator's is over the cap (Opus medium is the B pick; Sonnet is later)
         r = self.assertPick(self.route("implement", "--orchestrator-model", "claude-sonnet-5-5",
                                        "--orchestrator-effort", "low"), "claude-opus-5-5", "medium", "run")
@@ -410,25 +411,25 @@ class RouteTest(RouteBase):
 
     def test_available_and_enabled(self):
         self.local({"available": {"openai": {"ids": ["gpt-6.1-terra"]}}})
-        self.assertPick(self.route("review", "--author-vendor", "claude"), "gemini-4-neon", "medium")
+        self.assertPick(self.route("review", "--author-vendor", "claude"), "gemini-4-neon", "high")
         self.local({"available": {"openai": {"ids": ["gpt-6.1-terra"]}},
-                    "models": {"gpt-6.2-sol": {"enabled": True}}})
-        self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.2-sol", "medium")
+                    "models": {"gpt-6.3-astra": {"enabled": True}}})
+        self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.3-astra", "medium")
         self.local({"available": {"google": {"ids": ["gemini-3.8-flash-low"]}}})
-        self.assertPick(self.route("translate"), "gpt-6.2-sol", "low")  # no B pair offered by google
-        self.local({"available": {"google": {"ids": ["gemini-3.8-flash-medium"]}}})
-        self.assertPick(self.route("translate"), "gpt-6.2-sol", "low")  # flash medium is C now: no B pair offered by google
-        self.local({"available": {"google": {"ids": ["gemini-4-neon-low"]}}})
-        self.assertPick(self.route("translate"), "gemini-4-neon", "low")  # defaults entries unusable: next one
+        self.assertPick(self.route("translate"), "gpt-6.2-sol", "medium")  # no B pair offered by google
+        self.local({"available": {"google": {"ids": ["gemini-helium-low"]}}})
+        self.assertPick(self.route("translate"), "gpt-6.2-sol", "medium")  # Helium low has no grade: no B pair offered by google
+        self.local({"available": {"google": {"ids": ["gemini-helium-high"]}}})
+        self.assertPick(self.route("translate"), "gemini-helium", "high")  # defaults entries unusable: next one
 
     def test_exhausted_substitution(self):
         self.exhausted(openai={"since": PAST, "until": FUTURE, "evidence": "x", "source": "manual"})
-        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gemini-4-neon", "medium")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gemini-4-neon", "high")
         self.assertIn("exhausted_skip:openai", r["reason"])
         self.assertTrue(any(c.startswith("substituted:openai") for c in r["reason"]))
         self.assertIn("openai exhausted until", r["notice"])
         self.exhausted(openai={"since": PAST, "until": PAST, "evidence": "x", "source": "manual"})
-        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.2-sol", "medium")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude"), "gpt-6.3-astra", "medium")
         self.assertEqual(r["reason"][0], "default")
 
     def test_incomplete_and_none(self):
@@ -450,20 +451,20 @@ class RouteTest(RouteBase):
         self.local({"roles": {"implement": {"effort": "low"}}})
         self.assertPick(self.route("implement"), "claude-fable-5-2", "low")  # Opus low qualifies for no grade
         self.local({"roles": {"design": {"effort": "max"}}})
-        self.assertPick(self.route("design"), "claude-sonnet-5-5", "max")  # Sonnet max is the A pair at max
+        self.assertPick(self.route("design"), "claude-opus-5-5", "max")  # the A ladder lists the max pairs by cost: Opus first
         self.local({"roles": {"read": {"effort": "low"}}})
-        code, r = self.route("read")  # C excludes claude's low, openai's low and the bottom models: google hydrogen low
-        self.assertPick((code, r), "gemini-4-hydrogen", "low")
+        code, r = self.route("read")  # C excludes claude's and openai's low, the bottom models and google's own models
+        self.assertEqual((code, r["status"]), (4, "none"))  # no C pair at low anywhere; never a higher grade by itself
         self.local({"roles": {"implement": {"effort": "bogus"}}})
         self.assertEqual(self.route("implement")[0], 2)
 
     def test_grade_letters(self):
-        r = self.assertPick(self.route("design", "--grade", "S", host="codex"), "gpt-6.3-astra", "medium", "subagent")
+        r = self.assertPick(self.route("design", "--grade", "S", host="codex"), "gpt-6.3-astra", "high", "subagent")
         self.assertEqual(r["grade"], "S")
-        self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "medium")
+        self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "high")
         r = self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "C"), "gpt-6.1-terra", "medium")
         self.assertEqual(r["grade"], "C")
-        self.assertPick(self.route("implement", "--grade", "A"), "claude-fable-5-2", "low")
+        self.assertPick(self.route("implement", "--grade", "A"), "claude-fable-5-2", "medium")
         r = self.assertPick(self.route("read", "--grade", "D"), "claude-haiku-5-5", "medium")
         self.assertEqual(r["grade"], "D")
         self.assertEqual(self.go("--role", "design", "--grade", "Z")[0], 2)
@@ -474,9 +475,9 @@ class RouteTest(RouteBase):
 
     def test_cli_missing(self):
         env = {"TAGTEAM_CLI_CLAUDE": "[]", "TAGTEAM_CLI_GOOGLE": "[]"}
-        r = self.assertPick(self.route("review", "--author-vendor", "claude", env=env), "gemini-4-neon", "medium")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude", env=env), "gemini-4-neon", "high")
         self.assertIn("cli_missing:openai", r["reason"])
-        self.assertPick(self.route("implement", host="codex", env=env), "gpt-6.2-sol", "low", "subagent")  # no CLI needed
+        self.assertPick(self.route("implement", host="codex", env=env), "gpt-6.2-sol", "medium", "subagent")  # no CLI needed
 
     def test_mark_and_clear_exhausted(self):
         code, _ = self.go("--mark-exhausted", "openai", "--evidence", "usage limit", "--until", FUTURE)
@@ -508,10 +509,10 @@ class RouteTest(RouteBase):
     def test_cap_to_run_checks_cli(self):
         env = {"TAGTEAM_CLI_OPENAI": "[]", "TAGTEAM_CLI_GOOGLE": "[]"}
         cap = ("--orchestrator-model", "claude-haiku-5-5")
-        r = self.assertPick(self.route("design", *cap, env=env), "gpt-6.2-sol", "medium", "run")
+        r = self.assertPick(self.route("design", *cap, env=env), "gpt-6.3-astra", "medium", "run")
         self.assertIn("cli_missing:claude", r["reason"])
         self.local({"roles": {"design": {"model": "claude-opus-5-5"}}})
-        r = self.assertPick(self.route("design", *cap, env=env), "gpt-6.2-sol", "medium", "run")
+        r = self.assertPick(self.route("design", *cap, env=env), "gpt-6.3-astra", "medium", "run")
         self.assertIn("cli_missing:claude", r["reason"])
         self.assertNotIn("user_override", r["reason"])
 
@@ -531,7 +532,7 @@ class RouteTest(RouteBase):
         self.local({"models": {"claude-opus-5-5": {"enabled": False}}, "roles": {"read": {"grade": "B"}}})
         self.assertPick(self.route("read"), "claude-fable-5-2", "low")  # a candidate is skipped (C would pick Sonnet medium)
         self.local({"models": {"claude-opus-5-5": {"enabled": False}}})
-        self.assertPick(self.route("read"), "claude-fable-5-2", "medium")  # C without Sonnet and Opus: Fable medium (S)
+        self.assertPick(self.route("read"), "claude-fable-5-2", "medium")  # C without Sonnet and Opus: Fable medium (A)
         self.local({"models": {"claude-opus-5-5": {"enabled": False}}, "roles": {"implement": {"model": "claude-sonnet-5-5"}}})
         r = self.assertPick(self.route("implement"), "claude-sonnet-5-5", "high")  # nothing qualifies for B: its top effort
         self.assertEqual(r["reason"], ["user_override"])
@@ -552,14 +553,14 @@ class RouteTest(RouteBase):
         self.models_edit(lambda d: d.pop("defaults"))
         self.assertPick(self.route("implement"), "claude-opus-5-5", "medium")
         self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium")
-        self.assertPick(self.route("design"), "claude-fable-5-2", "low")
+        self.assertPick(self.route("design"), "claude-fable-5-2", "medium")
         # defaults list unusable (model disabled): the next entry, then the order rule
         self.models_edit(lambda d: d.update(defaults={"claude": {"B": ["claude-opus-5-5:high", "claude-fable-5-2:high"]}}))
         self.local({"models": {"claude-opus-5-5": {"enabled": False}}})
         self.assertPick(self.route("implement"), "claude-fable-5-2", "high")
         self.local({"models": {m: {"enabled": False} for m in ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5",
                                                               "claude-haiku-5-5")}})
-        self.assertPick(self.route("implement"), "gpt-6.2-sol", "low")  # openai: B cells at B first, the weaker model
+        self.assertPick(self.route("implement"), "gpt-6.2-sol", "medium")  # openai: B cells at B first, the weaker model
 
     def test_valid_legacy_bench_is_ignored(self):
         self.bench({"claude-fable-5-2": [self.b("index", 99, "low"), self.b("cost_per_task", 0.01, "low")]})
@@ -612,7 +613,7 @@ class RouteTest(RouteBase):
                 self.assertIs(m.get("fallback_only"), True, mid)
                 self.assertNotEqual(route.model_maker(m), m["vendor"], mid)
                 self.assertNotEqual(route.model_pool(m), m["vendor"], mid)
-        self.assertEqual({mid for mid, m in data["models"].items() if "min_plan" in m}, {"gemini-4-carbon", "gemini-4-argon"})  # the gated models
+        self.assertEqual({mid for mid, m in data["models"].items() if "min_plan" in m}, {"gemini-4-carbon"})  # the gated model
         self.assertEqual(data["models"]["gemini-4-carbon"]["min_plan"], "pro")  # agy 1.5.20 offers Carbon on the Pro plan
         for v, cfg in data["vendors"].items():
             self.assertTrue({"cli", "host", "model_arg", "cooldown_minutes"} <= set(cfg), v)
@@ -630,7 +631,9 @@ class RouteTest(RouteBase):
                 for entry in entries:
                     mid, _, effort = entry.rpartition(":")
                     self.assertEqual(data["models"][mid]["vendor"], vendor, entry)
-                    self.assertTrue(route.grading.eligible(data, mid, effort, grade), entry)
+                    # an effort outside grading.efforts is listed only to order picks when a user pins that effort
+                    pinned = effort not in data["grading"]["efforts"]
+                    self.assertTrue(route.grading.eligible(data, mid, effort, grade, any_effort=pinned), entry)
         for oid, o in data["orchestrators"].items():
             self.assertIn(o["vendor"], data["vendors"], oid)
             self.assertNotIn(oid, data["models"], oid)  # a separate block: no code that walks "models" sees it
@@ -638,10 +641,9 @@ class RouteTest(RouteBase):
             self.assertIn(effort, data["models"][mid]["grades"], oid)
             self.assertEqual(data["models"][mid]["vendor"], o["vendor"], oid)
         self.assertEqual(data["orchestrators"]["gemini-pro-orchestrator-neon"]["compare_as"], "gemini-4-neon:high")
-        self.assertEqual(data["orchestrators"]["gemini-pro-orchestrator-argon"]["compare_as"], "gemini-4-argon:high")
         self.assertEqual(data["orchestrators"]["gemini-pro-orchestrator"]["compare_as"], "gemini-4-carbon:high")
         self.assertIn("gemini-4-carbon", data["models"])
-        self.assertIn("gemini-4-hydrogen", data["models"])
+        self.assertIn("gemini-helium", data["models"])
         self.assertEqual(list(data["models"]).index("claude-fable-5-2"), 0)
         for mid in ("claude-fable-5-1", "claude-opus-5"):
             self.assertIn("superseded", data["unregistered"]["claude"][mid])
@@ -666,9 +668,9 @@ class LaunchTest(RouteBase):
         self.assertEqual(r["launch"]["also"], {"kind": "subagent", "host": "claude", "agent": "implementer"})
         r = self.assertPick(self.route("read"), "claude-sonnet-5-5", "medium", "session")
         self.assertEqual(r["launch"]["also"]["agent"], "reader")
-        r = self.assertPick(self.route("design"), "claude-fable-5-2", "low", "session")
+        r = self.assertPick(self.route("design"), "claude-fable-5-2", "medium", "session")
         self.assertEqual(r["launch"]["also"]["agent"], "designer")
-        self.edit_file(".claude/agents/designer.md", "effort: low", "effort: high")  # another pin: no match
+        self.edit_file(".claude/agents/designer.md", "effort: medium", "effort: high")  # another pin: no match
         self.assertNotIn("also", self.route("design")[1]["launch"])
         self.edit_file(".claude/agents/implementer.md", "effort: medium", "effort: low")
         self.assertNotIn("also", self.route("implement")[1]["launch"])
@@ -678,7 +680,7 @@ class LaunchTest(RouteBase):
     def test_claude_desktop_other_vendor_is_run(self):
         self.exhausted(claude={"since": PAST, "until": FUTURE, "evidence": "x", "source": "manual"},
                        **{"google-partner": {"since": PAST, "until": FUTURE, "evidence": "x", "source": "manual"}})
-        r = self.assertPick(self.route("implement"), "gpt-6.2-sol", "low", "run")
+        r = self.assertPick(self.route("implement"), "gpt-6.2-sol", "medium", "run")
         self.assertNotIn("escalate", r["launch"])
 
     def test_claude_cli_host(self):
@@ -687,8 +689,8 @@ class LaunchTest(RouteBase):
         self.assertEqual(self.route("read", host="claude")[1]["launch"]["agent"], "reader")
         self.assertEqual(self.route("design", host="claude")[1]["launch"]["agent"], "designer")
         # the definition cannot set effort: a pick that differs from the pin goes through run.py
-        self.edit_file(".claude/agents/designer.md", "effort: low", "effort: high")
-        self.assertPick(self.route("design", host="claude"), "claude-fable-5-2", "low", "run")
+        self.edit_file(".claude/agents/designer.md", "effort: medium", "effort: high")
+        self.assertPick(self.route("design", host="claude"), "claude-fable-5-2", "medium", "run")
         self.edit_file(".claude/agents/implementer.md", "effort: medium", "effort: low")
         self.assertPick(self.route("implement", host="claude"), "claude-opus-5-5", "medium", "run")
         self.edit_file(".claude/agents/implementer.md", "effort: low", "effort: medium")
@@ -699,7 +701,7 @@ class LaunchTest(RouteBase):
         os.remove(os.path.join(self.root, ".claude/agents/implementer.md"))
         self.assertPick(self.route("implement", host="claude"), "claude-opus-5-5", "medium", "run")
         # other vendors, and roles without a definition: run, no escalate
-        r = self.assertPick(self.route("review", "--author-vendor", "claude", host="claude"), "gpt-6.2-sol", "medium", "run")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude", host="claude"), "gpt-6.3-astra", "medium", "run")
         self.assertNotIn("escalate", r["launch"])
         self.assertEqual(kinds(self.route("translate", host="claude")[1]), ("run", None, None))
 
@@ -707,20 +709,20 @@ class LaunchTest(RouteBase):
         # same vendor, pin equals the pick: the definition's name
         self.assertEqual(kinds(self.route("implement", host="codex")[1]), ("subagent", "implementer", None))
         # no matching definition (changed pin, missing file, role without one): agent default with arguments
-        self.edit_file(".codex/agents/implementer.toml", 'model_reasoning_effort = "low"', 'model_reasoning_effort = "high"')
-        r = self.assertPick(self.route("implement", host="codex"), "gpt-6.2-sol", "low", "subagent")
+        self.edit_file(".codex/agents/implementer.toml", 'model_reasoning_effort = "medium"', 'model_reasoning_effort = "high"')
+        r = self.assertPick(self.route("implement", host="codex"), "gpt-6.2-sol", "medium", "subagent")
         self.assertEqual(r["launch"], {"kind": "subagent", "host": "codex", "agent": "default", "model": "gpt-6.2-sol",
-                                       "reasoning_effort": "low", "fork_turns": "none"})
+                                       "reasoning_effort": "medium", "fork_turns": "none"})
         os.remove(os.path.join(self.root, ".codex/agents/designer.toml"))
         r = self.route("design", host="codex")[1]
         self.assertEqual((r["launch"]["agent"], r["launch"]["model"], r["launch"]["reasoning_effort"]),
-                         ("default", "gpt-6.2-sol", "medium"))
+                         ("default", "gpt-6.3-astra", "medium"))
         self.exhausted(google={"since": PAST, "until": FUTURE, "evidence": "x", "source": "manual"})
         self.local({"plans": {"google": "none"}})
         r = self.route("translate", host="codex")[1]  # no translate definition
         self.assertEqual((r["model"], r["launch"]["agent"]), ("gpt-6.2-sol", "default"))
         # a review is a read-only run, even with the host's own vendor (author claude -> openai reviewer)
-        r = self.assertPick(self.route("review", "--author-vendor", "claude", host="codex"), "gpt-6.2-sol", "medium", "run")
+        r = self.assertPick(self.route("review", "--author-vendor", "claude", host="codex"), "gpt-6.3-astra", "medium", "run")
         self.assertTrue(r["launch"]["escalate"])
         # every run on a Codex host asks for escalation, whatever the vendor
         self.local({"plans": {"openai": "none"}})
@@ -728,15 +730,15 @@ class LaunchTest(RouteBase):
         self.assertTrue(r["launch"]["escalate"])
 
     def test_a_definition_whose_instructions_quote_other_settings_does_not_match(self):
-        text = ('name = "implementer"\ndeveloper_instructions = """\nmodel = "gpt-6.2-sol"\nmodel_reasoning_effort = "low"\n"""\n'
-                'model = "gpt-6.1-terra"\nmodel_reasoning_effort = "low"\n')
+        text = ('name = "implementer"\ndeveloper_instructions = """\nmodel = "gpt-6.2-sol"\nmodel_reasoning_effort = "medium"\n"""\n'
+                'model = "gpt-6.1-terra"\nmodel_reasoning_effort = "medium"\n')
         with open(os.path.join(self.root, ".codex/agents/implementer.toml"), "w", encoding="utf-8") as f:
             f.write(text)
-        r = self.assertPick(self.route("implement", host="codex"), "gpt-6.2-sol", "low", "subagent")
-        self.assertEqual(r["launch"]["agent"], "default")  # the definition really runs terra low
+        r = self.assertPick(self.route("implement", host="codex"), "gpt-6.2-sol", "medium", "subagent")
+        self.assertEqual(r["launch"]["agent"], "default")  # the definition really runs terra medium
 
     def test_agy_host_runs_everything(self):
-        r = self.assertPick(self.route("implement", host="agy"), "gemini-4-hydrogen", "medium", "run")
+        r = self.assertPick(self.route("implement", host="agy"), "gemini-helium", "medium", "run")
         self.assertTrue(r["launch"]["escalate"])
         self.assertIn("host=agy", r["notice"])
         for role in ("design", "read", "translate"):
@@ -775,7 +777,7 @@ class LaunchTest(RouteBase):
         self.assertPick(self.route("implement", env=env), "claude-opus-5-5", "medium", "session")
         self.assertPick(self.route("implement", host="claude", env=env), "claude-opus-5-5", "medium", "subagent")
         self.edit_file(".claude/agents/implementer.md", "effort: medium", "effort: low")
-        r = self.assertPick(self.route("implement", host="claude", env=env), "gpt-6.2-sol", "low", "run")
+        r = self.assertPick(self.route("implement", host="claude", env=env), "gpt-6.2-sol", "medium", "run")
         self.assertIn("cli_missing:claude", r["reason"])
 
     def test_host_default_guess_and_notice(self):
@@ -797,16 +799,15 @@ class LaunchTest(RouteBase):
 
 class AgyHostTest(RouteBase):
     """agy as the orchestrator host (design m5 5.1, 5.2; a review is routed at the author's grade as on every host)."""
-    # agy 1.5.20 lists three built-in Orchestrator ids: Argon, Neon and Carbon
-    ORCH = "gemini-pro-orchestrator-argon"
+    # agy 1.6.1 lists two built-in Orchestrator ids: Neon and Carbon (the Argon one of agy 1.5.20 is gone)
+    ORCH = "gemini-pro-orchestrator"
     NEON = "gemini-pro-orchestrator-neon"
-    CARBON_ORCH = "gemini-pro-orchestrator"
 
     def review(self, *extra, host="agy", env=None):
         return self.go("--role", "review", "--json", "--host", host, *extra, env=env)
 
     def test_review_never_goes_to_the_authors_vendor(self):
-        r = self.assertPick(self.review("--author-vendor", "google", "--grade", "A"), "gpt-6.2-sol", "medium", "run")
+        r = self.assertPick(self.review("--author-vendor", "google", "--grade", "A"), "gpt-6.3-astra", "medium", "run")
         self.assertEqual(r["vendor"], "openai")
         self.assertIn("author_vendor_excluded:google", r["reason"])
         self.assertIn("--read-only", r["launch"]["command"])
@@ -828,7 +829,7 @@ class AgyHostTest(RouteBase):
                     self.assertNotIn("raised", r["notice"])
 
     def test_a_grade_taken_from_the_authors_model_is_kept_on_agy(self):
-        code, r = self.review("--author-model", "gemini-3.8-flash", "--author-effort", "low")  # below every grade: D
+        code, r = self.review("--author-model", "gemini-helium", "--author-effort", "low")  # below every grade: D
         self.assertEqual((code, r["grade"], r["vendor"]), (0, "D", "openai"))
         self.assertNoFloor(r)
 
@@ -888,15 +889,23 @@ class AgyHostTest(RouteBase):
         self.assertEqual((code, r["status"]), (3, "incomplete"))
 
     def test_other_roles_keep_their_grade_on_agy(self):
-        r = self.assertPick(self.go("--role", "read", "--json", "--host", "agy"), "gemini-4-hydrogen", "low", "run")
+        # google's own models have no C: read goes to openai, still at C
+        r = self.assertPick(self.go("--role", "read", "--json", "--host", "agy"), "gpt-6.1-terra", "medium", "run")
         self.assertEqual(r["grade"], "C")
         self.assertNoFloor(r)
 
-    def test_orchestrator_is_compared_as_argon_high(self):
+    def test_orchestrator_is_compared_as_carbon_high(self):
+        # the shipped Carbon high and Neon high are both A: the test's copy makes the compared cell B, so the worker is stronger
+        def weaker_carbon_high(d):
+            d["models"]["gemini-4-carbon"]["grades"]["high"] = "B"
+            d["defaults"]["google"]["A"].remove("gemini-4-carbon:high")
+        self.models_edit(weaker_carbon_high)
         code, r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.ORCH)
         # a design stronger than the orchestrator asks nothing: only a raise to S or xhigh/max does
-        self.assertEqual((code, r["model"], r["effort"], r["ask_user"]), (0, "gemini-4-neon", "medium", False))
-        self.assertIn("compared as gemini-4-argon high", r["notice"])
+        self.assertEqual((code, r["model"], r["effort"], r["ask_user"]), (0, "gemini-4-neon", "high", False))
+        self.assertEqual(route.grading.cell_grade(route.load_json(os.path.join(self.cfg, "models.json"), True),
+                                                  "gemini-4-carbon", "high"), "B")
+        self.assertIn("compared as gemini-4-carbon high", r["notice"])
         self.assertNotIn("Ask the user", r["notice"])
         self.assertNotIn("Pass --orchestrator-model", r["notice"])
         self.assertEqual(r["launch"]["kind"], "run")
@@ -912,14 +921,14 @@ class AgyHostTest(RouteBase):
         for role in ("implement", "read", "translate"):
             with self.subTest(role):
                 r = self.go("--role", role, "--json", "--host", "agy", "--orchestrator-model", self.ORCH)[1]
-                self.assertIn("compared as gemini-4-argon high", r["notice"])
+                self.assertIn("compared as gemini-4-carbon high", r["notice"])
                 self.assertIs(r["ask_user"], False)
-        r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", "gemini-4-argon")[1]
+        r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", "gemini-4-carbon")[1]
         self.assertNotIn("compared as", r["notice"])  # a normal model needs no note
         self.local({"plans": {"google": "none", "claude": "none", "openai": "none"}})
         code, r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.ORCH)
         self.assertEqual((code, r["status"]), (4, "none"))
-        self.assertIn("compared as gemini-4-argon high", r["notice"])
+        self.assertIn("compared as gemini-4-carbon high", r["notice"])
 
     def test_an_orchestrator_takes_no_effort(self):
         for effort in ("high", "low"):
@@ -943,7 +952,7 @@ class AgyHostTest(RouteBase):
         # a matching --author-vendor is accepted; nothing is inferred from the pair of a real worker
         self.assertEqual(self.review("--author-model", self.NEON, "--author-vendor", "google", "--grade", "B")[0], 0)
         code, r = self.review("--author-model", "gemini-4-neon", "--author-effort", "high")
-        self.assertEqual((code, r["grade"]), (0, "S"))
+        self.assertEqual((code, r["grade"]), (0, "A"))
 
     def test_an_orchestrator_author_needs_a_grade_and_takes_no_effort(self):
         self.assertEqual(self.review("--author-model", self.NEON)[0], 2)
@@ -958,17 +967,17 @@ class AgyHostTest(RouteBase):
                 self.assertEqual(self.review("--author-model", self.NEON, *extra)[0], 2)
 
     def test_a_bad_compare_as_is_a_config_error(self):
-        for compare_as in ("nope:high", "gemini-4-argon:xhigh", "gemini-4-argon", None):
+        for compare_as in ("nope:high", "gemini-4-carbon:xhigh", "gemini-4-carbon", None):
             with self.subTest(compare_as):
                 self.models_edit(lambda d: d["orchestrators"][self.ORCH].update(compare_as=compare_as))
                 self.assertEqual(self.go("--role", "design", "--host", "agy", "--orchestrator-model", self.ORCH)[0], 2)
 
     def test_orchestrator_on_a_claude_desktop_host_is_compared_too(self):
-        # compared as Argon high: Fable low is another vendor and not above the effort, so it stays a native session
+        # compared as Carbon high: Fable medium is another vendor and not above the effort, so it stays a native session
         r = self.assertPick(self.go("--role", "design", "--json", "--orchestrator-model", self.ORCH),
-                            "claude-fable-5-2", "low", "session")
+                            "claude-fable-5-2", "medium", "session")
         self.assertNotIn("native_model_cap", r["reason"])
-        self.assertIn("compared as gemini-4-argon high", r["notice"])
+        self.assertIn("compared as gemini-4-carbon high", r["notice"])
 
     def test_claude_effort_is_used_on_claude_hosts_only(self):
         env = dict(CLIS, CLAUDE_EFFORT="high")
@@ -992,25 +1001,25 @@ class AgyHostTest(RouteBase):
         self.assertIs(r["ask_user"], False)
 
     def test_neon_is_an_orchestrator_like_the_other_built_in_one(self):
-        # agy lists more than one built-in Orchestrator model; an interactive session offers Neon. Same handling as Argon.
+        # agy lists more than one built-in Orchestrator model; an interactive session offers Neon. Same handling as Carbon.
         for effort in (None, "high"):
             extra = ("--orchestrator-effort", effort) if effort else ()
             code, out = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.NEON, *extra)
             if effort:
-                self.assertEqual((code, out), (2, ""))  # takes no effort, like Argon
+                self.assertEqual((code, out), (2, ""))  # takes no effort, like Carbon
             else:
                 self.assertEqual(code, 0)
                 self.assertIn("compared as gemini-4-neon high", out["notice"])  # compare_as is used
                 self.assertEqual(out["ask_user"], self.go("--role", "design", "--json", "--host", "agy",
                                                          "--orchestrator-model", self.ORCH)[1]["ask_user"])
-        self.models_edit(lambda d: d["orchestrators"][self.NEON].update(compare_as="gemini-4-hydrogen:xhigh"))
+        self.models_edit(lambda d: d["orchestrators"][self.NEON].update(compare_as="gemini-helium:xhigh"))
         r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.NEON)[1]
-        self.assertIn("compared as gemini-4-hydrogen xhigh", r["notice"])  # edited per id: the two entries are independent
+        self.assertIn("compared as gemini-helium xhigh", r["notice"])  # edited per id: the two entries are independent
         r = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", self.ORCH)[1]
-        self.assertIn("compared as gemini-4-argon high", r["notice"])
+        self.assertIn("compared as gemini-4-carbon high", r["notice"])
 
-    def test_the_agy_1_5_20_orchestrator_ids_are_accepted_like_the_others(self):
-        for model, compared in ((self.ORCH, "gemini-4-argon high"), (self.NEON, "gemini-4-neon high"), (self.CARBON_ORCH, "gemini-4-carbon high")):
+    def test_the_agy_1_6_1_orchestrator_ids_are_accepted_like_the_others(self):
+        for model, compared in ((self.ORCH, "gemini-4-carbon high"), (self.NEON, "gemini-4-neon high")):
             with self.subTest(model):
                 code, out = self.go("--role", "design", "--json", "--host", "agy", "--orchestrator-model", model)
                 self.assertEqual(code, 0)
@@ -1031,7 +1040,7 @@ class AgyHostTest(RouteBase):
 
     def test_run_py_rejects_the_orchestrator_ids_as_a_worker_model(self):
         # the ids live in "orchestrators", not "models": a worker launch with one must fail before any CLI starts
-        for model in (self.ORCH, self.NEON, self.CARBON_ORCH):
+        for model in (self.ORCH, self.NEON):
             with self.subTest(model):
                 proc = self.worker_launch(model)
                 self.assertNotEqual(proc.returncode, 0)
@@ -1054,17 +1063,17 @@ class AskUserTest(RouteBase):
             self.assertIs(self.route("design", host=host)[1]["ask_user"], False, host)
 
     def test_a_review_at_the_authors_grade_s_asks_nothing(self):
-        r = self.route("review", "--author-model", "claude-fable-5-2", "--author-effort", "medium")[1]
-        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.3-astra", "medium", False))
+        r = self.route("review", "--author-model", "claude-fable-5-2", "--author-effort", "high")[1]
+        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.3-astra", "high", False))
         self.assertFalse([x for x in r["reason"] if x.startswith("raised:")])
 
     def test_a_grade_raise_is_stated_and_asks_only_at_s(self):
         r = self.route("implement", "--grade", "A")[1]
-        self.assertEqual((r["model"], r["effort"], r["grade"], r["ask_user"]), ("claude-fable-5-2", "low", "A", False))
+        self.assertEqual((r["model"], r["effort"], r["grade"], r["ask_user"]), ("claude-fable-5-2", "medium", "A", False))
         self.assertIn("raised:grade:B->A", r["reason"])
         self.assertIn("Grade raised from B to A (requested).", r["notice"])
         r = self.route("design", "--grade", "S")[1]
-        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "medium", True))
+        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "high", True))
         self.assertIn("raised:grade:A->S", r["reason"])
         self.assertIn("Ask the user before launching", r["notice"])
         self.assertIn("grade raised from A to S", r["ask_reason"])
@@ -1077,12 +1086,12 @@ class AskUserTest(RouteBase):
     def test_a_review_raise_is_counted_from_the_authors_cell_grade(self):
         author = ("--author-model", "claude-opus-5-5", "--author-effort", "medium")  # B
         r = self.route("review", *author)[1]
-        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("B", "gpt-6.2-sol", "low", False))
+        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("B", "gpt-6.2-sol", "medium", False))
         r = self.route("review", *author, "--grade", "A")[1]
-        self.assertEqual((r["grade"], r["model"], r["ask_user"]), ("A", "gpt-6.2-sol", False))
+        self.assertEqual((r["grade"], r["model"], r["ask_user"]), ("A", "gpt-6.3-astra", False))
         self.assertIn("raised:grade:B->A", r["reason"])
         r = self.route("review", *author, "--grade", "S")[1]
-        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.3-astra", "medium", True))
+        self.assertEqual((r["grade"], r["model"], r["effort"], r["ask_user"]), ("S", "gpt-6.3-astra", "high", True))
         # --grade alone is the author's grade as given: no raise
         r = self.route("review", "--author-vendor", "claude", "--grade", "S")[1]
         self.assertEqual((r["grade"], r["ask_user"]), ("S", False))
@@ -1102,20 +1111,22 @@ class AskUserTest(RouteBase):
         self.assertEqual(r["cell_grade"], "B")
         # to xhigh: asks first
         r = self.route("design", "--grade", "S", "--raise-effort")[1]
-        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "high", True))  # S asks
+        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "xhigh", True))  # S asks
         r = self.route("design", "--raise-effort")[1]
-        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "medium", False))
+        self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-fable-5-2", "high", False))
         self.local({"roles": {"implement": {"effort": "high"}}})
         r = self.route("implement", "--raise-effort")[1]
         self.assertEqual((r["model"], r["effort"], r["ask_user"]), ("claude-opus-5-5", "xhigh", True))
         self.assertIn("effort raised to xhigh", r["ask_reason"])
 
     def test_raise_effort_stops_at_max_effort(self):
-        # openai's max_effort is high: Sol medium (A) can go to high, Sol high no further
-        r = self.route("design", "--raise-effort", host="codex")[1]
+        # openai's max_effort is high: Sol medium (B) and Astra medium (A) can go to high, a pick at high no further
+        r = self.route("implement", "--raise-effort", host="codex")[1]
         self.assertEqual((r["model"], r["effort"]), ("gpt-6.2-sol", "high"))
-        self.local({"roles": {"design": {"effort": "high"}}})
-        code, r = self.route("design", "--raise-effort", host="codex")
+        r = self.route("design", "--raise-effort", host="codex")[1]
+        self.assertEqual((r["model"], r["effort"]), ("gpt-6.3-astra", "high"))
+        self.local({"roles": {"implement": {"effort": "high"}}})
+        code, r = self.route("implement", "--raise-effort", host="codex")
         self.assertEqual((code, r["status"]), (4, "none"))
         self.assertIn("cannot raise the effort of gpt-6.2-sol above high", r["notice"])
         self.assertIn("raise_effort_impossible", r["reason"])
@@ -1136,7 +1147,7 @@ class AskUserTest(RouteBase):
         # a vendor without its grade's cell goes to another vendor at the same grade
         self.local({"models": {m: {"enabled": False} for m in ("claude-fable-5-2", "claude-opus-5-5")}})
         r = self.route("implement")[1]
-        self.assertEqual((r["vendor"], r["grade"], r["model"], r["effort"]), ("openai", "B", "gpt-6.2-sol", "low"))
+        self.assertEqual((r["vendor"], r["grade"], r["model"], r["effort"]), ("openai", "B", "gpt-6.2-sol", "medium"))
 
 
 class DefinitionTest(unittest.TestCase):
@@ -1205,7 +1216,7 @@ class DefinitionTest(unittest.TestCase):
                     model, effort = route.read_definition(root, family, name)
                     self.assertIn(model, models["models"], (family, name))  # a model id, not an alias
                     self.assertIn(effort, models["models"][model]["grades"], (family, name))
-            self.assertEqual(route.read_definition(root, "codex", "designer"), ("gpt-6.2-sol", "medium"))
+            self.assertEqual(route.read_definition(root, "codex", "designer"), ("gpt-6.3-astra", "medium"))
             # each definition pins its host vendor's ladder head for the role's grade, so the default pick launches it
             for family, vendor in (("claude", "claude"), ("codex", "openai")):
                 for name, role in (("designer", "design"), ("implementer", "implement"), ("reader", "read")):
@@ -1245,18 +1256,18 @@ class TaskTest(RouteBase):
         r = self.assertPick(self.task("deep"), "claude-opus-5-5", "max")
         self.assertTrue(r["task_applied"])
         self.tasks(html={"vendor": "google"})
-        r = self.assertPick(self.task("html"), "gemini-4-hydrogen", "medium", "run")  # base grade B inside the vendor
+        r = self.assertPick(self.task("html"), "gemini-helium", "medium", "run")  # base grade B inside the vendor
         self.assertEqual((r["vendor"], r["task_applied"]), ("google", True))
         self.tasks(sharp={"grade": "A"})
-        r = self.assertPick(self.task("sharp"), "claude-fable-5-2", "low")
+        r = self.assertPick(self.task("sharp"), "claude-fable-5-2", "medium")
         self.assertEqual((r["grade"], r["task_applied"]), ("A", True))
         self.tasks(sharp={"vendor": "openai", "grade": "S"})
-        self.assertPick(self.task("sharp"), "gpt-6.3-astra", "medium")
+        self.assertPick(self.task("sharp"), "gpt-6.3-astra", "high")
 
     def test_grade_only_task_ignores_the_role_effort_pin(self):
         self.local({"roles": {"implement": {"effort": "max"}},
                     "tasks": {"sharp": {"about": "x", "base": "implement", "grade": "A"}}})
-        r = self.assertPick(self.task("sharp"), "claude-fable-5-2", "low")  # the pin is dropped with the grade change; the table decides
+        r = self.assertPick(self.task("sharp"), "claude-fable-5-2", "medium")  # the pin is dropped with the grade change; the table decides
         self.assertTrue(r["task_applied"])
         self.assertPick(self.route("implement"), "claude-opus-5-5", "max")  # without the task the pin stays
         # a pinned model and effort: the grade picks the effort of that model
@@ -1264,7 +1275,7 @@ class TaskTest(RouteBase):
                     "tasks": {"sharp": {"about": "x", "base": "implement", "grade": "A"}}})
         # no Opus effort within grading.efforts qualifies for A: the task is not honoured, the role pin routes
         r = self.assertPick(self.task("sharp"), "claude-opus-5-5", "xhigh")
-        self.assertEqual((r["grade"], r["task_applied"]), ("S", False))
+        self.assertEqual((r["grade"], r["task_applied"]), ("A", False))
         # an explicit task effort still wins over the role pin
         self.local({"roles": {"implement": {"effort": "max"}},
                     "tasks": {"sharp": {"about": "x", "base": "implement", "grade": "A", "effort": "xhigh"}}})
@@ -1273,7 +1284,7 @@ class TaskTest(RouteBase):
     def test_task_layer_goes_over_role_pins(self):
         self.local({"roles": {"implement": {"model": "claude-opus-5-5", "effort": "xhigh"}},
                     "tasks": {"html": {"about": "x", "base": "implement", "vendor": "google"}}})
-        self.assertPick(self.task("html"), "gemini-4-hydrogen", "medium")
+        self.assertPick(self.task("html"), "gemini-helium", "medium")
         self.assertPick(self.route("implement"), "claude-opus-5-5", "xhigh")  # no task: unchanged
 
     def test_a_task_alone_equals_its_base_role(self):
@@ -1306,7 +1317,7 @@ class TaskTest(RouteBase):
     def test_fallback_plan_none(self):
         self.local({"plans": {"google": "none"}})
         self.fallback("plan_none:google", vendor="google")
-        self.fallback("plan_none:google", model="gemini-4-argon")
+        self.fallback("plan_none:google", model="gemini-4-carbon")
 
     def test_fallback_model_not_available_or_disabled(self):
         self.local({"available": {"openai": {"ids": ["gpt-6.2-sol"]}}})
@@ -1315,8 +1326,7 @@ class TaskTest(RouteBase):
         self.fallback("unavailable:gpt-6.1-terra", model="gpt-6.1-terra")
 
     def test_fallback_vendor_without_a_usable_base_grade_model(self):
-        self.local({"models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
-                                                              "gemini-4-carbon", "gemini-3.8-flash")}})
+        self.local({"models": {m: {"enabled": False} for m in ("gemini-4-neon", "gemini-4-carbon", "gemini-helium")}})
         self.fallback("unavailable:google", vendor="google")
 
     def test_fallback_cli_missing(self):

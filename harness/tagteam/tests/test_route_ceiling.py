@@ -30,13 +30,18 @@ class ShippedTest(unittest.TestCase):
 
     def test_every_default_entry_qualifies_for_the_grade_of_its_list(self):
         data = shipped()
+        automatic = data["grading"]["efforts"]
         for vendor, by_grade in data["defaults"].items():
             for grade, entries in by_grade.items():
+                # the updater appends the cells of an effort outside grading.efforts after the automatic ones, only to
+                # order them for a user who pins that effort; automatic selection never reaches them
+                efforts = [entry.rpartition(":")[2] for entry in entries]
+                tail = [e in automatic for e in efforts]
+                self.assertEqual(tail, sorted(tail, reverse=True), (vendor, grade))
                 for entry in entries:
                     mid, _, effort = entry.rpartition(":")
                     with self.subTest(entry=entry, listed=grade):
-                        self.assertTrue(route.grading.eligible(data, mid, effort, grade))
-                        self.assertIn(effort, data["grading"]["efforts"])  # never xhigh or max
+                        self.assertTrue(route.grading.eligible(data, mid, effort, grade, any_effort=effort not in automatic))
                         self.assertIn(data["models"][mid]["vendor"], (vendor, "google"))
 
     def test_no_default_entry_is_above_its_vendors_max_effort(self):
@@ -78,11 +83,11 @@ class CeilingTest(RouteBase):
 
     def test_a_user_effort_above_the_limit_is_honoured(self):
         self.local({"roles": {"design": {"vendor": "openai", "effort": "xhigh", "hosts": ["claude-desktop"]}}})
-        self.assertPick(self.route("design"), SOL, "xhigh")
+        self.assertPick(self.route("design"), ASTRA, "xhigh")  # Sol xhigh is B: Astra is the A pair at xhigh
         self.local({"roles": {"design": {"vendor": "openai", "effort": "max", "hosts": ["claude-desktop"]}}})
         self.assertPick(self.route("design"), SOL, "max")
         self.local({"tasks": {"deep": {"about": "x", "base": "design", "vendor": "openai", "effort": "xhigh"}}})
-        r = self.assertPick(self.go("--task", "deep", "--json"), SOL, "xhigh")
+        r = self.assertPick(self.go("--task", "deep", "--json"), ASTRA, "xhigh")
         self.assertTrue(r["task_applied"])
 
     def test_a_user_effort_does_not_lift_the_limit_for_other_efforts(self):
@@ -94,8 +99,8 @@ class CeilingTest(RouteBase):
 
     def test_no_max_effort_leaves_every_cell_to_a_user_effort(self):
         self.cap(None)
-        self.override(defaults={"openai": {"S": [ASTRA + ":max", ASTRA + ":medium"]}})
-        self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "S"), ASTRA, "medium")
+        self.override(defaults={"openai": {"S": [ASTRA + ":max", ASTRA + ":high"]}})
+        self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "S"), ASTRA, "high")
         self.local({"roles": {"review": {"effort": "max"}}})
         self.assertPick(self.route("review", "--author-vendor", "claude", "--grade", "S"), ASTRA, "max")
 

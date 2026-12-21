@@ -26,11 +26,11 @@ Read `vcs.md` (same folder) at mission start; on isolation, return checks, commi
   committed. A refused worker or review launch leaves the unit incomplete when its tier needs that
   review (AGENTS.md section 4).
 - agy: use it as the orchestrator only interactively, with the Orchestrator model. It has more than one id
-  (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`, `gemini-pro-orchestrator-argon`): pass the id of your own conversation, and no
+  (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`): pass the id of your own conversation, and no
   effort. In `.tagteam/agy-models.jsonl` read the most recent non-executor line for your `cid` (the
   `ANTIGRAVITY_CONVERSATION_ID` of your shell), ignoring execution models such as `gemini-flash-worker-agy`: if it matches
-  an `orchestrators` id in `models.json` (or short planner label `neon`/`argon`/`carbon` ->
-  `gemini-pro-orchestrator-neon`/`-argon`/`gemini-pro-orchestrator`), pass that built-in id with no `--orchestrator-effort`;
+  an `orchestrators` id in `models.json` (or short planner label `neon`/`carbon` ->
+  `gemini-pro-orchestrator-neon`/`gemini-pro-orchestrator`), pass that built-in id with no `--orchestrator-effort`;
   if it is a registered model with a trailing `-<effort>` suffix (e.g. `gemini-4-neon-high`), split it into
   `--orchestrator-model gemini-4-neon --orchestrator-effort high`. Without such a line, ask `agy models` or the user. If the user chose a single model such as `gemini-4-neon` instead, pass that model and its effort:
   `--orchestrator-model gemini-4-neon --orchestrator-effort <effort>`. Its commands may each ask the user for

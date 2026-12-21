@@ -11,39 +11,36 @@ import update_models_from_aa as aa  # noqa: E402
 
 SHIPPED = os.path.join(os.path.dirname(HERE), "models.json")
 
-# Artificial Analysis (index, cost per task) of 2026-11-29, the benchmark the spec table and the shipped grades come from
+# Artificial Analysis Index v5.1 (index, cost per task) of 2026-12-20, the benchmark the spec table and the shipped grades come from
 AA = {
-    "claude-fable-5-2": {"low": (53.9, 3.0972), "medium": (56.3, 3.8026), "high": (61.9, 9.0784), "xhigh": (62.2, 14.8286),
-                         "max": (64.8, 26.5386)},
-    "claude-opus-5-5": {"low": (34.8, 0.9755), "medium": (48.3, 2.4511), "high": (51.8, 3.4647), "xhigh": (57.5, 6.0472),
-                        "max": (59.1, 10.0364)},
-    "claude-sonnet-5-5": {"low": (25.6, 0.5113), "medium": (30.9, 0.7807), "high": (41.5, 1.6361), "xhigh": (49.9, 4.092),
-                          "max": (54.7, 10.0206)},
-    "claude-haiku-5-5": {"low": (18.6, 0.0438), "medium": (24.6, 0.0918), "high": (30, 0.1586), "xhigh": (34.6, 0.2484),
-                         "max": (36.5, 0.411)},
-    "gpt-6.3-astra": {"low": (43, 0.39), "medium": (57, 1.01), "high": (61, 1.95), "xhigh": (62, 2.74),
-                      "max": (64, 6.13)},
-    "gpt-6.2-sol": {"low": (40.6, 0.1836), "medium": (52.4, 0.4061), "high": (54.8, 0.5636), "xhigh": (55.6, 0.648),
-                    "max": (57.3, 1.0144)},
-    "gpt-6.1-terra": {"low": (29.4, 0.0713), "medium": (38.1, 0.1688), "high": (42.5, 0.2593), "xhigh": (45.3, 0.4007)},
-    "gpt-6-luna": {"low": (9.7, 0.0051), "medium": (18.5, 0.0422), "high": (21.5, 0.0729), "xhigh": (23.5, 0.1041)},
-    "gemini-4-carbon": {"low": (54.2, 7.1866), "medium": (58.4, 6.5858), "high": (60.1, 7.7555)},
-    "gemini-4-hydrogen": {"low": (26.9, 0.3674), "medium": (41.1, 0.798), "high": (51, 1.8733), "xhigh": (54.1, 3.1602)},
-    "gemini-4-argon": {"medium": (47.7, 8.6292), "high": (50.5, 7.0616)},
-    "gemini-3.8-flash": {"low": (22.5, None), "medium": (30.1, 2.6064), "high": (30.7, 3.0217)},
-    "gemini-4-neon": {"low": (44.1, 0.8819), "medium": (54.9, 1.9046), "high": (59.8, 3.7427), "xhigh": (61.5, 6.4448)},
-    "claude-opus-5-5@agy": {"low": (34.8, 0.9755), "medium": (48.3, 2.4511), "high": (51.8, 3.4647)},
-    "claude-sonnet-5-5@agy": {"low": (25.6, 0.5113), "medium": (30.9, 0.7807), "high": (41.5, 1.6361)},
+    "claude-fable-5-2": {"low": (51, 3.74), "medium": (54, 4.61), "high": (58, 11), "xhigh": (59, 18.26),
+                         "max": (62, 32.63)},
+    "claude-opus-5-5": {"low": (32, 1.16), "medium": (45, 2.91), "high": (48, 4.17), "xhigh": (54, 7.4),
+                        "max": (55, 12.22)},
+    "claude-sonnet-5-5": {"low": (23, 0.63), "medium": (28, 0.94), "high": (38, 1.98), "xhigh": (46, 4.96),
+                          "max": (52, 12.25)},
+    "claude-haiku-5-5": {"low": (17, 0.18), "medium": (22, 0.46), "high": (26, 0.84), "xhigh": (31, 1.33),
+                         "max": (34, 2.28)},
+    "gpt-6.3-astra": {"low": (39, 0.41), "medium": (54, 1.2), "high": (58, 2.39), "xhigh": (59, 3.37),
+                      "max": (61, 8.06)},
+    "gpt-6.2-sol": {"low": (36, 0.22), "medium": (48, 0.47), "high": (51, 0.65), "xhigh": (52, 0.73), "max": (54, 1.14)},
+    "gpt-6.1-terra": {"low": (25, 0.0783), "medium": (34, 0.2), "high": (38, 0.31), "xhigh": (41, 0.46)},
+    "gpt-6-luna": {"low": (9, 0.0048), "medium": (16, 0.0524), "high": (19, 0.11), "xhigh": (21, 0.16)},
+    "gemini-4-neon": {"low": (39, 1.02), "medium": (51, 2.18), "high": (57, 4.39), "xhigh": (59, 7.52)},
+    "gemini-4-carbon": {"low": (50, 8.01), "medium": (53, 7.53), "high": (55, 8.8)},
+    "gemini-helium": {"low": (25, 0.21), "medium": (40, 0.91), "high": (50, 2.28), "xhigh": (55, 3.8)},
+    "claude-opus-5-5@agy": {"low": (32, 1.16), "medium": (45, 2.91), "high": (48, 4.17)},
+    "claude-sonnet-5-5@agy": {"low": (23, 0.63), "medium": (28, 0.94), "high": (38, 1.98)},
 }
 
 # the spec table (spec.md, grade rules 4)
 SPEC = {
-    "claude": {"S": "claude-fable-5-2:medium", "A": "claude-fable-5-2:low", "B": "claude-opus-5-5:medium",
+    "claude": {"S": "claude-fable-5-2:high", "A": "claude-fable-5-2:medium", "B": "claude-opus-5-5:medium",
                "C": "claude-sonnet-5-5:medium", "D": "claude-haiku-5-5:medium"},
-    "openai": {"S": "gpt-6.3-astra:medium", "A": "gpt-6.2-sol:medium", "B": "gpt-6.2-sol:low", "C": "gpt-6.1-terra:medium",
+    "openai": {"S": "gpt-6.3-astra:high", "A": "gpt-6.3-astra:medium", "B": "gpt-6.2-sol:medium", "C": "gpt-6.1-terra:medium",
                "D": "gpt-6-luna:medium"},
-    "google": {"S": "gemini-4-neon:high", "A": "gemini-4-neon:medium", "B": "gemini-4-hydrogen:medium",
-               "C": "gemini-4-hydrogen:low"},
+    "google": {"S": None, "A": "gemini-4-neon:high", "B": "gemini-helium:medium",
+               "C": None, "D": None},  # no Google cell reaches S; Google's own models have no C or D
 }
 
 
@@ -68,7 +65,8 @@ class GradingTest(unittest.TestCase):
             for grade, expected in by_grade.items():
                 order = grading.ladder(effective, vendor, grade)
                 native = [c for c in order if not effective["models"][c[0]].get("fallback_only")]
-                self.assertEqual("%s:%s" % grading.pick(effective, native, grade, order), expected)
+                hit = grading.pick(effective, native, grade, order)
+                self.assertEqual(hit and "%s:%s" % hit, expected)
 
     def test_cost_score_model_order_and_unknown_values(self):
         fable, opus = ("claude-fable-5-2", "low"), ("claude-opus-5-5", "medium")
@@ -88,19 +86,22 @@ class GradingTest(unittest.TestCase):
     def test_grade_specific_exclusions_and_efforts(self):
         sonnet = "claude-sonnet-5-5"
         haiku = "claude-haiku-5-5"
-        sol = "gpt-6.2-sol"
+        astra = "gpt-6.3-astra"
         data = self.effective({
             (sonnet, "medium"): (45, 0.01), (sonnet, "low"): (30, 0.01),
-            (haiku, "high"): (60, 0.01), (sol, "xhigh"): (55, 0.01),
+            (haiku, "high"): (60, 0.01), (astra, "xhigh"): (59, 0.01),
         })
         self.assertEqual(grading.cell_grade(data, sonnet, "medium"), "C")
         self.assertIsNone(grading.cell_grade(data, sonnet, "low"))
         self.assertFalse(grading.eligible(data, sonnet, "medium", "B"))
-        self.assertTrue(grading.eligible(data, haiku, "high", "S"))
+        # S is only for each maker's top model, so a score above the S floor lands on A
+        self.assertEqual(grading.cell_grade(data, haiku, "high"), "A")
+        self.assertTrue(grading.eligible(data, haiku, "high", "A"))
+        self.assertFalse(grading.eligible(data, haiku, "high", "S"))
         self.assertFalse(grading.eligible(data, haiku, "high", "C"))
-        self.assertEqual(grading.cell_grade(data, sol, "xhigh"), "S")
-        self.assertFalse(grading.eligible(data, sol, "xhigh", "S"))
-        self.assertTrue(grading.eligible(data, sol, "xhigh", "S", any_effort=True))
+        self.assertEqual(grading.cell_grade(data, astra, "xhigh"), "S")
+        self.assertFalse(grading.eligible(data, astra, "xhigh", "S"))
+        self.assertTrue(grading.eligible(data, astra, "xhigh", "S", any_effort=True))
 
     def test_rank(self):
         self.assertEqual([grading.rank(g) for g in ("S", "A", "B", "C", "D", None, "Z")],

@@ -80,7 +80,7 @@ class UnchangedTest(PartnerBase):
         yield "plain", {}, None
         yield "google free", {"plans": {"google": "free"}}, None
         yield "google list with claude ids", {"available": {"google": {"ids": [
-            "gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-3.8-flash-medium",
+            "gemini-helium-high", "gemini-helium-medium", "gemini-helium-low", "gemini-3.8-flash-medium",
             "gemini-3.8-flash-low", "claude-opus-5-5-high", "claude-sonnet-5-5-medium"]}}}, None
         yield "role pins", {"roles": {"implement": {"vendor": "google"}, "translate": {"effort": "medium"}}}, None
         yield "bench on the new ids", {}, {"claude-opus-5-5@agy": [self.b("index", 99, "high"), self.b("cost_per_task", 0.1, "high")],
@@ -129,7 +129,7 @@ class SubstituteTest(PartnerBase):
         r = self.assertPick(self.route("implement", host="agy"), "claude-opus-5-5@agy", "medium", "run")
         self.assertEqual(r["grade"], "B")
         # no partner cell qualifies for A (Opus high is B): another vendor at A, never a partner of another grade
-        r = self.assertPick(self.route("design", host="agy"), "gpt-6.2-sol", "medium", "run")
+        r = self.assertPick(self.route("design", host="agy"), "gpt-6.3-astra", "medium", "run")
         self.assertEqual(r["grade"], "A")
         # C follows the maker's rules: claude's low is excluded
         r = self.assertPick(self.route("read", host="agy"), "claude-sonnet-5-5@agy", "medium", "run")
@@ -165,7 +165,7 @@ class SubstituteTest(PartnerBase):
                                  ("google", "claude-opus-5-5@agy", "medium"))
                 self.assertPick(self.route("read", host=host), "claude-sonnet-5-5@agy", "medium", "run")
                 # no partner cell qualifies for A: the next vendor at the same grade
-                self.assertPick(self.route("design", host=host), "gpt-6.2-sol", "medium", "run")
+                self.assertPick(self.route("design", host=host), "gpt-6.3-astra", "medium", "run")
         # the native session cap does not apply to an agy run; a stand-in asks nothing
         r = self.route("implement", "--orchestrator-model", "claude-haiku-5-5", "--orchestrator-effort", "low")[1]
         self.assertEqual((r["model"], r["launch"]["kind"]), ("claude-opus-5-5@agy", "run"))
@@ -175,7 +175,7 @@ class SubstituteTest(PartnerBase):
     def test_claude_is_substituted_in_its_own_place_on_other_hosts(self):
         self.exh("claude")
         self.assertEqual(self.route("implement", host="codex")[1]["vendor"], "openai")  # openai comes first on codex
-        self.assertEqual(self.route("implement", host="agy")[1]["model"], "gemini-4-hydrogen")
+        self.assertEqual(self.route("implement", host="agy")[1]["model"], "gemini-helium")
         # only openai exhausted: nothing is registered as a stand-in for it, so the next vendor's own model is used
         self.exh("openai")
         r = self.assertPick(self.route("implement", host="codex"), "claude-opus-5-5", "medium", "run")
@@ -194,7 +194,7 @@ class SubstituteTest(PartnerBase):
         self.assertIn("claude exhausted until", r["notice"])
         self.assertIn("substituted claude-opus-5-5@agy (google-partner quota)", r["notice"])
         self.exh("claude", "openai", "google-partner")
-        self.assertPick(self.route("implement", host="codex"), "gemini-4-hydrogen", "medium")
+        self.assertPick(self.route("implement", host="codex"), "gemini-helium", "medium")
 
     def test_claude_and_partner_exhausted_goes_to_another_vendor(self):
         self.exh("claude", "google-partner")
@@ -216,16 +216,16 @@ class SubstituteTest(PartnerBase):
 
     def test_the_available_list_decides_with_the_cli_id(self):
         self.exh("google")
-        self.local({"available": {"google": {"ids": ["gemini-4-hydrogen-high", "claude-opus-5-5-high"]}}})
+        self.local({"available": {"google": {"ids": ["gemini-helium-high", "claude-opus-5-5-high"]}}})
         self.assertPick(self.route("implement", host="agy"), "claude-opus-5-5@agy", "high", "run")  # medium is not listed
-        self.local({"available": {"google": {"ids": ["gemini-4-hydrogen-high", "claude-opus-5-5@agy-high"]}}})
+        self.local({"available": {"google": {"ids": ["gemini-helium-high", "claude-opus-5-5@agy-high"]}}})
         self.assertEqual(self.route("implement", host="agy")[1]["vendor"], "openai")  # the registry id is not a CLI id
 
     def test_enabled_false_removes_a_partner(self):
         self.exh("google")
         self.assertPick(self.route("implement", host="agy"), "claude-opus-5-5@agy", "medium")
         self.local({"models": {"claude-opus-5-5@agy": {"enabled": False}}})
-        self.assertPick(self.route("implement", host="agy"), "gpt-6.2-sol", "low")  # B starts at Opus: Sonnet is no stand-in
+        self.assertPick(self.route("implement", host="agy"), "gpt-6.2-sol", "medium")  # B starts at Opus: Sonnet is no stand-in
         self.assertPick(self.route("read", host="agy"), "claude-sonnet-5-5@agy", "medium")
 
     def test_override_orders_the_partner_candidates_after_exhaustion(self):
@@ -236,10 +236,10 @@ class SubstituteTest(PartnerBase):
 
     def test_a_vendor_pin_never_picks_a_partner_without_exhaustion(self):
         self.local({"roles": {"implement": {"vendor": "google", "hosts": ["claude-desktop"]}}})  # another vendor: hosts needed
-        self.assertEqual(self.route("implement")[1]["model"], "gemini-4-hydrogen")
+        self.assertEqual(self.route("implement")[1]["model"], "gemini-helium")
         self.local({"tasks": {"g": {"about": "x", "base": "implement", "vendor": "google"}}})
         code, r = self.go("--task", "g", "--json")
-        self.assertEqual((code, r["model"], r["task_applied"]), (0, "gemini-4-hydrogen", True))
+        self.assertEqual((code, r["model"], r["task_applied"]), (0, "gemini-helium", True))
         # every native Google model unusable: the partner is still not a candidate, the route moves on
         self.local({"tasks": {"g": {"about": "x", "base": "implement", "vendor": "google"}},
                     "models": {m: {"enabled": False} for m, v in shipped()["models"].items()
@@ -395,7 +395,7 @@ class ExhaustedKeysTest(PartnerBase):
 
     def test_a_marked_partner_pool_blocks_only_the_partner(self):
         self.go("--mark-exhausted", "google-partner", "--evidence", "x", "--until", FUTURE)
-        self.assertPick(self.route("translate"), "gemini-4-hydrogen", "medium")
+        self.assertPick(self.route("translate"), "gemini-helium", "medium")
         self.local({"roles": {"translate": {"model": "claude-sonnet-5-5@agy"}}})
         self.assertIn("override_exhausted", self.route("translate")[1]["reason"])
 

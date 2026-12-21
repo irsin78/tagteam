@@ -166,15 +166,15 @@ shows the `@agy` models as `Claude Opus 5.5 (High)` for the `ACTUAL_MODEL` check
 1. A headless `agy -p` parent waits at most three minutes for a background command, so it cannot collect a worker
    that runs for minutes; agy as the orchestrator is therefore interactive only. [host: agy 1.5.10 headless,
    Windows and Linux, measured 2026-11-18 / re-test after an agy update]
-2. The built-in Orchestrator model plans (the agy TUI labels the planner "Neon", "Carbon" or "Argon"; the label is a UI
-   text, not a measurement) and hands the plan to an execution model inside the same conversation. `agy models` (1.5.20)
-   lists three ids, `gemini-pro-orchestrator-neon` "Orchestrator (Neon)", `gemini-pro-orchestrator` "Orchestrator
-   (Carbon)" and `gemini-pro-orchestrator-argon` "Orchestrator (Argon)". In 1.5.12 the interactive `/model` list offered only Neon, and
+2. The built-in Orchestrator model plans (the agy TUI labels the planner "Neon" or "Carbon"; the label is a UI
+   text, not a measurement) and hands the plan to an execution model inside the same conversation. `agy models` (1.6.1)
+   lists two ids, `gemini-pro-orchestrator-neon` "Orchestrator (Neon)" and `gemini-pro-orchestrator` "Orchestrator
+   (Carbon)"; 1.5.20 also listed `gemini-pro-orchestrator-argon`. In 1.5.12 the interactive `/model` list offered only Neon, and
    a session on it runs on `neon` (`agy-models.jsonl`). Pass the id of your own conversation as `--orchestrator-model`:
    read the most recent non-executor line for your `cid` (the `ANTIGRAVITY_CONVERSATION_ID` of your shell) in
    `.tagteam/agy-models.jsonl`, ignoring execution models such as `gemini-flash-worker-agy`. If it matches an
-   `orchestrators` id in `models.json` (or a short planner label `neon`/`argon`/`carbon` ->
-   `gemini-pro-orchestrator-neon`/`gemini-pro-orchestrator-argon`/`gemini-pro-orchestrator`), pass that built-in id with
+   `orchestrators` id in `models.json` (or a short planner label `neon`/`carbon` ->
+   `gemini-pro-orchestrator-neon`/`gemini-pro-orchestrator`), pass that built-in id with
    no `--orchestrator-effort`; if it is a registered model with a trailing `-<effort>` suffix (for example
    `gemini-4-neon-high`), split it into `--orchestrator-model gemini-4-neon --orchestrator-effort high`. Without such a
    line, ask `agy models` or the user.

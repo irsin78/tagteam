@@ -1,9 +1,11 @@
 """Manually update this project's routing grades and candidate order from Artificial Analysis.
 
-Index v5 minimums are S 55, A 52, B 40, C 26; D has no score floor.
-B requires Claude Opus 5.5 or stronger for Anthropic and GPT 6.2 Sol
-or stronger for OpenAI. C excludes each maker's bottom model and Claude
-or OpenAI low. D is only the bottom Claude or OpenAI model above low.
+Index v5.1 minimums are S 58, A 54, B 40, C 28; D has no score floor.
+S is only for each maker's top model (Claude Fable 5.2, GPT 6.3 Astra,
+Gemini 4 Carbon). B requires Claude Opus 5.5 or stronger for Anthropic
+and GPT 6.2 Sol or stronger for OpenAI. C excludes each maker's bottom
+model, Claude or OpenAI low and Google's own models. D is only the bottom
+Claude or OpenAI model above low.
 These restrictions are represented by the installed model policy's explicit
 exclusions, including for partner entries. Model grades also cover registered
 efforts above high, but automatic grade selection uses the configured efforts.
@@ -30,9 +32,14 @@ import grading
 import models_collect
 
 CREATORS = {"claude": "Anthropic", "openai": "OpenAI", "google": "Google"}
-INDEX_VERSION = 5
-FLOORS = {"S": 55, "A": 52, "B": 40, "C": 26}
+INDEX_VERSION = 5.1
+FLOORS = {"S": 58, "A": 54, "B": 40, "C": 28}
 KEY_VAR = "TAGTEAM_AA_API_KEY"
+
+
+def confirms_index(value):
+    """True only for the supported AA Index version as a JSON number (never a bool or a string)."""
+    return type(value) in (int, float) and value == INDEX_VERSION
 
 
 def metric(value):
@@ -176,8 +183,8 @@ def update(project, cdir, key, timeout):
     status, response = models_collect.fetch_aa(key, timeout)
     if status["status"] != "ok" or response is None:
         raise ValueError("AA lookup failed: %s" % status.get("detail", "no response"))
-    if type(response["index_version"]) is not int or response["index_version"] != INDEX_VERSION:
-        raise ValueError("AA response does not confirm supported Index v%d" % INDEX_VERSION)
+    if not confirms_index(response["index_version"]):
+        raise ValueError("AA response does not confirm supported Index v%s" % INDEX_VERSION)
     values, total = matched_cells(models, response["rows"])
     if not values:
         raise ValueError("AA response has no scored cells matching registered models and efforts")

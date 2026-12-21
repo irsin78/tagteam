@@ -12,11 +12,11 @@ import route  # noqa: E402
 from test_route import RouteBase  # noqa: E402
 
 CARBON = "gemini-4-carbon"
-ARGON = "gemini-4-argon"
+HELIUM = "gemini-helium"
 CARBON_IDS = ["gemini-4-carbon-low", "gemini-4-carbon-medium", "gemini-4-carbon-high"]
-PRO_IDS = ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh",
-           "gemini-4-argon-low", "gemini-4-argon-medium", "gemini-4-argon-high",
+PRO_IDS = ["gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh",
            "gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"]
+# ids of the retired Flash: no registered model, so a list of only these holds no Pro-class id
 FLASH_IDS = ["gemini-3.8-flash-low", "gemini-3.8-flash-medium", "gemini-3.8-flash-high"]
 EXH = {"since": "2020-01-01T00:00:00Z", "evidence": "x", "source": "manual"}
 
@@ -34,175 +34,178 @@ EXH = {"since": "2020-01-01T00:00:00Z", "evidence": "x", "source": "manual"}
 # and claude's and openai's low); no cell uses xhigh or max. Then (G2) the agent definitions were set to the new picks
 # (designer fable low, claude reader sonnet medium, codex reader terra medium): those cells launch the definition as a subagent.
 # Then the agy review floor A was removed: the agy review cells at grade B are routed at B like on the other hosts.
+# Regenerated for AA Index v5.1 (floors S 58 / A 54 / B 40 / C 28, S only for each maker's top model, no C for google's own
+# models, so google has no S or C cell) and Gemini Helium replacing Hydrogen (Argon and 3.8 Flash retired): the Pro-class
+# list is now Helium and Flash ids, and Carbon (min_plan pro) shows up as the google A pick (Carbon high) when it is offered.
 FROZEN_PRO_LIST = """
-claude-desktop/design/-/-/- claude-fable-5-2:low:session
-claude-desktop/design/-/-/cap claude-fable-5-2:low:run
-claude-desktop/design/-/S/- claude-fable-5-2:medium:session
-claude-desktop/design/-/S/cap claude-fable-5-2:medium:run
+claude-desktop/design/-/-/- claude-fable-5-2:medium:session
+claude-desktop/design/-/-/cap claude-fable-5-2:medium:run
+claude-desktop/design/-/S/- claude-fable-5-2:high:session
+claude-desktop/design/-/S/cap claude-fable-5-2:high:run
 claude-desktop/design/-/B/- claude-opus-5-5:medium:session
 claude-desktop/design/-/B/cap claude-opus-5-5:medium:run
 claude-desktop/implement/-/-/- claude-opus-5-5:medium:session
 claude-desktop/implement/-/-/cap claude-opus-5-5:medium:run
-claude-desktop/implement/-/S/- claude-fable-5-2:medium:session
-claude-desktop/implement/-/S/cap claude-fable-5-2:medium:run
+claude-desktop/implement/-/S/- claude-fable-5-2:high:session
+claude-desktop/implement/-/S/cap claude-fable-5-2:high:run
 claude-desktop/implement/-/B/- claude-opus-5-5:medium:session
 claude-desktop/implement/-/B/cap claude-opus-5-5:medium:run
-claude-desktop/review/claude/-/- gpt-6.2-sol:medium:run
-claude-desktop/review/claude/-/cap gpt-6.2-sol:medium:run
-claude-desktop/review/claude/S/- gpt-6.3-astra:medium:run
-claude-desktop/review/claude/S/cap gpt-6.3-astra:medium:run
-claude-desktop/review/claude/B/- gpt-6.2-sol:low:run
-claude-desktop/review/claude/B/cap gpt-6.2-sol:low:run
-claude-desktop/review/openai/-/- claude-fable-5-2:low:session
-claude-desktop/review/openai/-/cap claude-fable-5-2:low:run
-claude-desktop/review/openai/S/- claude-fable-5-2:medium:session
-claude-desktop/review/openai/S/cap claude-fable-5-2:medium:run
+claude-desktop/review/claude/-/- gpt-6.3-astra:medium:run
+claude-desktop/review/claude/-/cap gpt-6.3-astra:medium:run
+claude-desktop/review/claude/S/- gpt-6.3-astra:high:run
+claude-desktop/review/claude/S/cap gpt-6.3-astra:high:run
+claude-desktop/review/claude/B/- gpt-6.2-sol:medium:run
+claude-desktop/review/claude/B/cap gpt-6.2-sol:medium:run
+claude-desktop/review/openai/-/- claude-fable-5-2:medium:session
+claude-desktop/review/openai/-/cap claude-fable-5-2:medium:run
+claude-desktop/review/openai/S/- claude-fable-5-2:high:session
+claude-desktop/review/openai/S/cap claude-fable-5-2:high:run
 claude-desktop/review/openai/B/- claude-opus-5-5:medium:session
 claude-desktop/review/openai/B/cap claude-opus-5-5:medium:run
-claude-desktop/review/google/-/- claude-fable-5-2:low:session
-claude-desktop/review/google/-/cap claude-fable-5-2:low:run
-claude-desktop/review/google/S/- claude-fable-5-2:medium:session
-claude-desktop/review/google/S/cap claude-fable-5-2:medium:run
+claude-desktop/review/google/-/- claude-fable-5-2:medium:session
+claude-desktop/review/google/-/cap claude-fable-5-2:medium:run
+claude-desktop/review/google/S/- claude-fable-5-2:high:session
+claude-desktop/review/google/S/cap claude-fable-5-2:high:run
 claude-desktop/review/google/B/- claude-opus-5-5:medium:session
 claude-desktop/review/google/B/cap claude-opus-5-5:medium:run
 claude-desktop/read/-/-/- claude-sonnet-5-5:medium:session
 claude-desktop/read/-/-/cap claude-sonnet-5-5:medium:run
-claude-desktop/read/-/S/- claude-fable-5-2:medium:session
-claude-desktop/read/-/S/cap claude-fable-5-2:medium:run
+claude-desktop/read/-/S/- claude-fable-5-2:high:session
+claude-desktop/read/-/S/cap claude-fable-5-2:high:run
 claude-desktop/read/-/B/- claude-opus-5-5:medium:session
 claude-desktop/read/-/B/cap claude-opus-5-5:medium:run
-claude-desktop/translate/-/-/- gemini-4-hydrogen:medium:run
-claude-desktop/translate/-/-/cap gemini-4-hydrogen:medium:run
-claude-desktop/translate/-/S/- gpt-6.3-astra:medium:run
-claude-desktop/translate/-/S/cap gpt-6.3-astra:medium:run
-claude-desktop/translate/-/B/- gemini-4-hydrogen:medium:run
-claude-desktop/translate/-/B/cap gemini-4-hydrogen:medium:run
-claude/design/-/-/- claude-fable-5-2:low:subagent
-claude/design/-/-/cap claude-fable-5-2:low:subagent
-claude/design/-/S/- claude-fable-5-2:medium:run
-claude/design/-/S/cap claude-fable-5-2:medium:run
+claude-desktop/translate/-/-/- gemini-helium:medium:run
+claude-desktop/translate/-/-/cap gemini-helium:medium:run
+claude-desktop/translate/-/S/- gpt-6.3-astra:high:run
+claude-desktop/translate/-/S/cap gpt-6.3-astra:high:run
+claude-desktop/translate/-/B/- gemini-helium:medium:run
+claude-desktop/translate/-/B/cap gemini-helium:medium:run
+claude/design/-/-/- claude-fable-5-2:medium:subagent
+claude/design/-/-/cap claude-fable-5-2:medium:subagent
+claude/design/-/S/- claude-fable-5-2:high:run
+claude/design/-/S/cap claude-fable-5-2:high:run
 claude/design/-/B/- claude-opus-5-5:medium:run
 claude/design/-/B/cap claude-opus-5-5:medium:run
 claude/implement/-/-/- claude-opus-5-5:medium:subagent
 claude/implement/-/-/cap claude-opus-5-5:medium:subagent
-claude/implement/-/S/- claude-fable-5-2:medium:run
-claude/implement/-/S/cap claude-fable-5-2:medium:run
+claude/implement/-/S/- claude-fable-5-2:high:run
+claude/implement/-/S/cap claude-fable-5-2:high:run
 claude/implement/-/B/- claude-opus-5-5:medium:subagent
 claude/implement/-/B/cap claude-opus-5-5:medium:subagent
-claude/review/claude/-/- gpt-6.2-sol:medium:run
-claude/review/claude/-/cap gpt-6.2-sol:medium:run
-claude/review/claude/S/- gpt-6.3-astra:medium:run
-claude/review/claude/S/cap gpt-6.3-astra:medium:run
-claude/review/claude/B/- gpt-6.2-sol:low:run
-claude/review/claude/B/cap gpt-6.2-sol:low:run
-claude/review/openai/-/- claude-fable-5-2:low:run
-claude/review/openai/-/cap claude-fable-5-2:low:run
-claude/review/openai/S/- claude-fable-5-2:medium:run
-claude/review/openai/S/cap claude-fable-5-2:medium:run
+claude/review/claude/-/- gpt-6.3-astra:medium:run
+claude/review/claude/-/cap gpt-6.3-astra:medium:run
+claude/review/claude/S/- gpt-6.3-astra:high:run
+claude/review/claude/S/cap gpt-6.3-astra:high:run
+claude/review/claude/B/- gpt-6.2-sol:medium:run
+claude/review/claude/B/cap gpt-6.2-sol:medium:run
+claude/review/openai/-/- claude-fable-5-2:medium:run
+claude/review/openai/-/cap claude-fable-5-2:medium:run
+claude/review/openai/S/- claude-fable-5-2:high:run
+claude/review/openai/S/cap claude-fable-5-2:high:run
 claude/review/openai/B/- claude-opus-5-5:medium:run
 claude/review/openai/B/cap claude-opus-5-5:medium:run
-claude/review/google/-/- claude-fable-5-2:low:run
-claude/review/google/-/cap claude-fable-5-2:low:run
-claude/review/google/S/- claude-fable-5-2:medium:run
-claude/review/google/S/cap claude-fable-5-2:medium:run
+claude/review/google/-/- claude-fable-5-2:medium:run
+claude/review/google/-/cap claude-fable-5-2:medium:run
+claude/review/google/S/- claude-fable-5-2:high:run
+claude/review/google/S/cap claude-fable-5-2:high:run
 claude/review/google/B/- claude-opus-5-5:medium:run
 claude/review/google/B/cap claude-opus-5-5:medium:run
 claude/read/-/-/- claude-sonnet-5-5:medium:subagent
 claude/read/-/-/cap claude-sonnet-5-5:medium:subagent
-claude/read/-/S/- claude-fable-5-2:medium:run
-claude/read/-/S/cap claude-fable-5-2:medium:run
+claude/read/-/S/- claude-fable-5-2:high:run
+claude/read/-/S/cap claude-fable-5-2:high:run
 claude/read/-/B/- claude-opus-5-5:medium:run
 claude/read/-/B/cap claude-opus-5-5:medium:run
-claude/translate/-/-/- gemini-4-hydrogen:medium:run
-claude/translate/-/-/cap gemini-4-hydrogen:medium:run
-claude/translate/-/S/- gpt-6.3-astra:medium:run
-claude/translate/-/S/cap gpt-6.3-astra:medium:run
-claude/translate/-/B/- gemini-4-hydrogen:medium:run
-claude/translate/-/B/cap gemini-4-hydrogen:medium:run
-codex/design/-/-/- gpt-6.2-sol:medium:subagent
-codex/design/-/-/cap gpt-6.2-sol:medium:subagent
-codex/design/-/S/- gpt-6.3-astra:medium:subagent
-codex/design/-/S/cap gpt-6.3-astra:medium:subagent
-codex/design/-/B/- gpt-6.2-sol:low:subagent
-codex/design/-/B/cap gpt-6.2-sol:low:subagent
-codex/implement/-/-/- gpt-6.2-sol:low:subagent
-codex/implement/-/-/cap gpt-6.2-sol:low:subagent
-codex/implement/-/S/- gpt-6.3-astra:medium:subagent
-codex/implement/-/S/cap gpt-6.3-astra:medium:subagent
-codex/implement/-/B/- gpt-6.2-sol:low:subagent
-codex/implement/-/B/cap gpt-6.2-sol:low:subagent
-codex/review/claude/-/- gpt-6.2-sol:medium:run
-codex/review/claude/-/cap gpt-6.2-sol:medium:run
-codex/review/claude/S/- gpt-6.3-astra:medium:run
-codex/review/claude/S/cap gpt-6.3-astra:medium:run
-codex/review/claude/B/- gpt-6.2-sol:low:run
-codex/review/claude/B/cap gpt-6.2-sol:low:run
-codex/review/openai/-/- claude-fable-5-2:low:run
-codex/review/openai/-/cap claude-fable-5-2:low:run
-codex/review/openai/S/- claude-fable-5-2:medium:run
-codex/review/openai/S/cap claude-fable-5-2:medium:run
+claude/translate/-/-/- gemini-helium:medium:run
+claude/translate/-/-/cap gemini-helium:medium:run
+claude/translate/-/S/- gpt-6.3-astra:high:run
+claude/translate/-/S/cap gpt-6.3-astra:high:run
+claude/translate/-/B/- gemini-helium:medium:run
+claude/translate/-/B/cap gemini-helium:medium:run
+codex/design/-/-/- gpt-6.3-astra:medium:subagent
+codex/design/-/-/cap gpt-6.3-astra:medium:subagent
+codex/design/-/S/- gpt-6.3-astra:high:subagent
+codex/design/-/S/cap gpt-6.3-astra:high:subagent
+codex/design/-/B/- gpt-6.2-sol:medium:subagent
+codex/design/-/B/cap gpt-6.2-sol:medium:subagent
+codex/implement/-/-/- gpt-6.2-sol:medium:subagent
+codex/implement/-/-/cap gpt-6.2-sol:medium:subagent
+codex/implement/-/S/- gpt-6.3-astra:high:subagent
+codex/implement/-/S/cap gpt-6.3-astra:high:subagent
+codex/implement/-/B/- gpt-6.2-sol:medium:subagent
+codex/implement/-/B/cap gpt-6.2-sol:medium:subagent
+codex/review/claude/-/- gpt-6.3-astra:medium:run
+codex/review/claude/-/cap gpt-6.3-astra:medium:run
+codex/review/claude/S/- gpt-6.3-astra:high:run
+codex/review/claude/S/cap gpt-6.3-astra:high:run
+codex/review/claude/B/- gpt-6.2-sol:medium:run
+codex/review/claude/B/cap gpt-6.2-sol:medium:run
+codex/review/openai/-/- claude-fable-5-2:medium:run
+codex/review/openai/-/cap claude-fable-5-2:medium:run
+codex/review/openai/S/- claude-fable-5-2:high:run
+codex/review/openai/S/cap claude-fable-5-2:high:run
 codex/review/openai/B/- claude-opus-5-5:medium:run
 codex/review/openai/B/cap claude-opus-5-5:medium:run
-codex/review/google/-/- gpt-6.2-sol:medium:run
-codex/review/google/-/cap gpt-6.2-sol:medium:run
-codex/review/google/S/- gpt-6.3-astra:medium:run
-codex/review/google/S/cap gpt-6.3-astra:medium:run
-codex/review/google/B/- gpt-6.2-sol:low:run
-codex/review/google/B/cap gpt-6.2-sol:low:run
+codex/review/google/-/- gpt-6.3-astra:medium:run
+codex/review/google/-/cap gpt-6.3-astra:medium:run
+codex/review/google/S/- gpt-6.3-astra:high:run
+codex/review/google/S/cap gpt-6.3-astra:high:run
+codex/review/google/B/- gpt-6.2-sol:medium:run
+codex/review/google/B/cap gpt-6.2-sol:medium:run
 codex/read/-/-/- gpt-6.1-terra:medium:subagent
 codex/read/-/-/cap gpt-6.1-terra:medium:subagent
-codex/read/-/S/- gpt-6.3-astra:medium:subagent
-codex/read/-/S/cap gpt-6.3-astra:medium:subagent
-codex/read/-/B/- gpt-6.2-sol:low:subagent
-codex/read/-/B/cap gpt-6.2-sol:low:subagent
-codex/translate/-/-/- gemini-4-hydrogen:medium:run
-codex/translate/-/-/cap gemini-4-hydrogen:medium:run
-codex/translate/-/S/- gpt-6.3-astra:medium:subagent
-codex/translate/-/S/cap gpt-6.3-astra:medium:subagent
-codex/translate/-/B/- gemini-4-hydrogen:medium:run
-codex/translate/-/B/cap gemini-4-hydrogen:medium:run
-agy/design/-/-/- gpt-6.2-sol:medium:run
-agy/design/-/-/cap gpt-6.2-sol:medium:run
-agy/design/-/S/- gpt-6.3-astra:medium:run
-agy/design/-/S/cap gpt-6.3-astra:medium:run
-agy/design/-/B/- gemini-4-hydrogen:medium:run
-agy/design/-/B/cap gemini-4-hydrogen:medium:run
-agy/implement/-/-/- gemini-4-hydrogen:medium:run
-agy/implement/-/-/cap gemini-4-hydrogen:medium:run
-agy/implement/-/S/- gpt-6.3-astra:medium:run
-agy/implement/-/S/cap gpt-6.3-astra:medium:run
-agy/implement/-/B/- gemini-4-hydrogen:medium:run
-agy/implement/-/B/cap gemini-4-hydrogen:medium:run
-agy/review/claude/-/- gpt-6.2-sol:medium:run
-agy/review/claude/-/cap gpt-6.2-sol:medium:run
-agy/review/claude/S/- gpt-6.3-astra:medium:run
-agy/review/claude/S/cap gpt-6.3-astra:medium:run
-agy/review/claude/B/- gemini-4-hydrogen:medium:run
-agy/review/claude/B/cap gemini-4-hydrogen:medium:run
-agy/review/openai/-/- claude-fable-5-2:low:run
-agy/review/openai/-/cap claude-fable-5-2:low:run
-agy/review/openai/S/- claude-fable-5-2:medium:run
-agy/review/openai/S/cap claude-fable-5-2:medium:run
-agy/review/openai/B/- gemini-4-hydrogen:medium:run
-agy/review/openai/B/cap gemini-4-hydrogen:medium:run
-agy/review/google/-/- gpt-6.2-sol:medium:run
-agy/review/google/-/cap gpt-6.2-sol:medium:run
-agy/review/google/S/- gpt-6.3-astra:medium:run
-agy/review/google/S/cap gpt-6.3-astra:medium:run
-agy/review/google/B/- gpt-6.2-sol:low:run
-agy/review/google/B/cap gpt-6.2-sol:low:run
-agy/read/-/-/- gemini-4-hydrogen:low:run
-agy/read/-/-/cap gemini-4-hydrogen:low:run
-agy/read/-/S/- gpt-6.3-astra:medium:run
-agy/read/-/S/cap gpt-6.3-astra:medium:run
-agy/read/-/B/- gemini-4-hydrogen:medium:run
-agy/read/-/B/cap gemini-4-hydrogen:medium:run
-agy/translate/-/-/- gemini-4-hydrogen:medium:run
-agy/translate/-/-/cap gemini-4-hydrogen:medium:run
-agy/translate/-/S/- gpt-6.3-astra:medium:run
-agy/translate/-/S/cap gpt-6.3-astra:medium:run
-agy/translate/-/B/- gemini-4-hydrogen:medium:run
-agy/translate/-/B/cap gemini-4-hydrogen:medium:run
+codex/read/-/S/- gpt-6.3-astra:high:subagent
+codex/read/-/S/cap gpt-6.3-astra:high:subagent
+codex/read/-/B/- gpt-6.2-sol:medium:subagent
+codex/read/-/B/cap gpt-6.2-sol:medium:subagent
+codex/translate/-/-/- gemini-helium:medium:run
+codex/translate/-/-/cap gemini-helium:medium:run
+codex/translate/-/S/- gpt-6.3-astra:high:subagent
+codex/translate/-/S/cap gpt-6.3-astra:high:subagent
+codex/translate/-/B/- gemini-helium:medium:run
+codex/translate/-/B/cap gemini-helium:medium:run
+agy/design/-/-/- gpt-6.3-astra:medium:run
+agy/design/-/-/cap gpt-6.3-astra:medium:run
+agy/design/-/S/- gpt-6.3-astra:high:run
+agy/design/-/S/cap gpt-6.3-astra:high:run
+agy/design/-/B/- gemini-helium:medium:run
+agy/design/-/B/cap gemini-helium:medium:run
+agy/implement/-/-/- gemini-helium:medium:run
+agy/implement/-/-/cap gemini-helium:medium:run
+agy/implement/-/S/- gpt-6.3-astra:high:run
+agy/implement/-/S/cap gpt-6.3-astra:high:run
+agy/implement/-/B/- gemini-helium:medium:run
+agy/implement/-/B/cap gemini-helium:medium:run
+agy/review/claude/-/- gpt-6.3-astra:medium:run
+agy/review/claude/-/cap gpt-6.3-astra:medium:run
+agy/review/claude/S/- gpt-6.3-astra:high:run
+agy/review/claude/S/cap gpt-6.3-astra:high:run
+agy/review/claude/B/- gemini-helium:medium:run
+agy/review/claude/B/cap gemini-helium:medium:run
+agy/review/openai/-/- claude-fable-5-2:medium:run
+agy/review/openai/-/cap claude-fable-5-2:medium:run
+agy/review/openai/S/- claude-fable-5-2:high:run
+agy/review/openai/S/cap claude-fable-5-2:high:run
+agy/review/openai/B/- gemini-helium:medium:run
+agy/review/openai/B/cap gemini-helium:medium:run
+agy/review/google/-/- gpt-6.3-astra:medium:run
+agy/review/google/-/cap gpt-6.3-astra:medium:run
+agy/review/google/S/- gpt-6.3-astra:high:run
+agy/review/google/S/cap gpt-6.3-astra:high:run
+agy/review/google/B/- gpt-6.2-sol:medium:run
+agy/review/google/B/cap gpt-6.2-sol:medium:run
+agy/read/-/-/- gpt-6.1-terra:medium:run
+agy/read/-/-/cap gpt-6.1-terra:medium:run
+agy/read/-/S/- gpt-6.3-astra:high:run
+agy/read/-/S/cap gpt-6.3-astra:high:run
+agy/read/-/B/- gemini-helium:medium:run
+agy/read/-/B/cap gemini-helium:medium:run
+agy/translate/-/-/- gemini-helium:medium:run
+agy/translate/-/-/cap gemini-helium:medium:run
+agy/translate/-/S/- gpt-6.3-astra:high:run
+agy/translate/-/S/cap gpt-6.3-astra:high:run
+agy/translate/-/B/- gemini-helium:medium:run
+agy/translate/-/B/cap gemini-helium:medium:run
 """
 
 # differences from FROZEN_PRO_LIST with openai's pool exhausted
@@ -211,128 +214,94 @@ claude-desktop/review/claude/-/- exit3
 claude-desktop/review/claude/-/cap exit3
 claude-desktop/review/claude/S/- exit3
 claude-desktop/review/claude/S/cap exit3
-claude-desktop/review/claude/B/- gemini-4-hydrogen:medium:run
-claude-desktop/review/claude/B/cap gemini-4-hydrogen:medium:run
-claude-desktop/translate/-/S/- claude-fable-5-2:medium:session
-claude-desktop/translate/-/S/cap claude-fable-5-2:medium:run
+claude-desktop/review/claude/B/- gemini-helium:medium:run
+claude-desktop/review/claude/B/cap gemini-helium:medium:run
+claude-desktop/translate/-/S/- claude-fable-5-2:high:session
+claude-desktop/translate/-/S/cap claude-fable-5-2:high:run
 claude/review/claude/-/- exit3
 claude/review/claude/-/cap exit3
 claude/review/claude/S/- exit3
 claude/review/claude/S/cap exit3
-claude/review/claude/B/- gemini-4-hydrogen:medium:run
-claude/review/claude/B/cap gemini-4-hydrogen:medium:run
-claude/translate/-/S/- claude-fable-5-2:medium:run
-claude/translate/-/S/cap claude-fable-5-2:medium:run
-codex/design/-/-/- claude-fable-5-2:low:run
-codex/design/-/-/cap claude-fable-5-2:low:run
-codex/design/-/S/- claude-fable-5-2:medium:run
-codex/design/-/S/cap claude-fable-5-2:medium:run
+claude/review/claude/B/- gemini-helium:medium:run
+claude/review/claude/B/cap gemini-helium:medium:run
+claude/translate/-/S/- claude-fable-5-2:high:run
+claude/translate/-/S/cap claude-fable-5-2:high:run
+codex/design/-/-/- claude-fable-5-2:medium:run
+codex/design/-/-/cap claude-fable-5-2:medium:run
+codex/design/-/S/- claude-fable-5-2:high:run
+codex/design/-/S/cap claude-fable-5-2:high:run
 codex/design/-/B/- claude-opus-5-5:medium:run
 codex/design/-/B/cap claude-opus-5-5:medium:run
 codex/implement/-/-/- claude-opus-5-5:medium:run
 codex/implement/-/-/cap claude-opus-5-5:medium:run
-codex/implement/-/S/- claude-fable-5-2:medium:run
-codex/implement/-/S/cap claude-fable-5-2:medium:run
+codex/implement/-/S/- claude-fable-5-2:high:run
+codex/implement/-/S/cap claude-fable-5-2:high:run
 codex/implement/-/B/- claude-opus-5-5:medium:run
 codex/implement/-/B/cap claude-opus-5-5:medium:run
 codex/review/claude/-/- exit3
 codex/review/claude/-/cap exit3
 codex/review/claude/S/- exit3
 codex/review/claude/S/cap exit3
-codex/review/claude/B/- gemini-4-hydrogen:medium:run
-codex/review/claude/B/cap gemini-4-hydrogen:medium:run
-codex/review/google/-/- claude-fable-5-2:low:run
-codex/review/google/-/cap claude-fable-5-2:low:run
-codex/review/google/S/- claude-fable-5-2:medium:run
-codex/review/google/S/cap claude-fable-5-2:medium:run
+codex/review/claude/B/- gemini-helium:medium:run
+codex/review/claude/B/cap gemini-helium:medium:run
+codex/review/google/-/- claude-fable-5-2:medium:run
+codex/review/google/-/cap claude-fable-5-2:medium:run
+codex/review/google/S/- claude-fable-5-2:high:run
+codex/review/google/S/cap claude-fable-5-2:high:run
 codex/review/google/B/- claude-opus-5-5:medium:run
 codex/review/google/B/cap claude-opus-5-5:medium:run
 codex/read/-/-/- claude-sonnet-5-5:medium:run
 codex/read/-/-/cap claude-sonnet-5-5:medium:run
-codex/read/-/S/- claude-fable-5-2:medium:run
-codex/read/-/S/cap claude-fable-5-2:medium:run
+codex/read/-/S/- claude-fable-5-2:high:run
+codex/read/-/S/cap claude-fable-5-2:high:run
 codex/read/-/B/- claude-opus-5-5:medium:run
 codex/read/-/B/cap claude-opus-5-5:medium:run
-codex/translate/-/S/- claude-fable-5-2:medium:run
-codex/translate/-/S/cap claude-fable-5-2:medium:run
-agy/design/-/-/- claude-fable-5-2:low:run
-agy/design/-/-/cap claude-fable-5-2:low:run
-agy/design/-/S/- claude-fable-5-2:medium:run
-agy/design/-/S/cap claude-fable-5-2:medium:run
-agy/implement/-/S/- claude-fable-5-2:medium:run
-agy/implement/-/S/cap claude-fable-5-2:medium:run
+codex/translate/-/S/- claude-fable-5-2:high:run
+codex/translate/-/S/cap claude-fable-5-2:high:run
+agy/design/-/-/- claude-fable-5-2:medium:run
+agy/design/-/-/cap claude-fable-5-2:medium:run
+agy/design/-/S/- claude-fable-5-2:high:run
+agy/design/-/S/cap claude-fable-5-2:high:run
+agy/implement/-/S/- claude-fable-5-2:high:run
+agy/implement/-/S/cap claude-fable-5-2:high:run
 agy/review/claude/-/- exit3
 agy/review/claude/-/cap exit3
 agy/review/claude/S/- exit3
 agy/review/claude/S/cap exit3
-agy/review/google/-/- claude-fable-5-2:low:run
-agy/review/google/-/cap claude-fable-5-2:low:run
-agy/review/google/S/- claude-fable-5-2:medium:run
-agy/review/google/S/cap claude-fable-5-2:medium:run
+agy/review/google/-/- claude-fable-5-2:medium:run
+agy/review/google/-/cap claude-fable-5-2:medium:run
+agy/review/google/S/- claude-fable-5-2:high:run
+agy/review/google/S/cap claude-fable-5-2:high:run
 agy/review/google/B/- claude-opus-5-5:medium:run
 agy/review/google/B/cap claude-opus-5-5:medium:run
-agy/read/-/S/- claude-fable-5-2:medium:run
-agy/read/-/S/cap claude-fable-5-2:medium:run
-agy/translate/-/S/- claude-fable-5-2:medium:run
-agy/translate/-/S/cap claude-fable-5-2:medium:run
+agy/read/-/-/- claude-sonnet-5-5:medium:run
+agy/read/-/-/cap claude-sonnet-5-5:medium:run
+agy/read/-/S/- claude-fable-5-2:high:run
+agy/read/-/S/cap claude-fable-5-2:high:run
+agy/translate/-/S/- claude-fable-5-2:high:run
+agy/translate/-/S/cap claude-fable-5-2:high:run
 """
 
 # differences from FROZEN_PRO_LIST when Carbon is offered: a fresh list with Carbon ids (google inferred pro with the shipped
 # min_plan pro, ultra with the test's min_plan ultra; the cells are the same)
 ULTRA_DIFF_TEXT = """
-claude-desktop/translate/-/S/- gemini-4-carbon:medium:run
-claude-desktop/translate/-/S/cap gemini-4-carbon:medium:run
-claude/translate/-/S/- gemini-4-carbon:medium:run
-claude/translate/-/S/cap gemini-4-carbon:medium:run
-codex/translate/-/S/- gemini-4-carbon:medium:run
-codex/translate/-/S/cap gemini-4-carbon:medium:run
-agy/design/-/-/- gemini-4-carbon:medium:run
-agy/design/-/-/cap gemini-4-carbon:medium:run
-agy/design/-/S/- gemini-4-carbon:medium:run
-agy/design/-/S/cap gemini-4-carbon:medium:run
-agy/implement/-/S/- gemini-4-carbon:medium:run
-agy/implement/-/S/cap gemini-4-carbon:medium:run
-agy/review/claude/-/- gemini-4-carbon:medium:run
-agy/review/claude/-/cap gemini-4-carbon:medium:run
-agy/review/claude/S/- gemini-4-carbon:medium:run
-agy/review/claude/S/cap gemini-4-carbon:medium:run
-agy/review/openai/-/- gemini-4-carbon:medium:run
-agy/review/openai/-/cap gemini-4-carbon:medium:run
-agy/review/openai/S/- gemini-4-carbon:medium:run
-agy/review/openai/S/cap gemini-4-carbon:medium:run
-agy/read/-/S/- gemini-4-carbon:medium:run
-agy/read/-/S/cap gemini-4-carbon:medium:run
-agy/translate/-/S/- gemini-4-carbon:medium:run
-agy/translate/-/S/cap gemini-4-carbon:medium:run
+agy/design/-/-/- gemini-4-carbon:high:run
+agy/design/-/-/cap gemini-4-carbon:high:run
+agy/review/claude/-/- gemini-4-carbon:high:run
+agy/review/claude/-/cap gemini-4-carbon:high:run
+agy/review/openai/-/- gemini-4-carbon:high:run
+agy/review/openai/-/cap gemini-4-carbon:high:run
 """
 
 # differences from FROZEN_PRO_LIST when google is named max (or, with the shipped min_plan pro, pro) with no list (Carbon and Neon
-# offered; Neon heads defaults.google.A and S)
+# offered; Neon heads defaults.google.A; google has no S cell)
 ULTRA_NAMED_DIFF_TEXT = """
-claude-desktop/translate/-/S/- gemini-4-neon:high:run
-claude-desktop/translate/-/S/cap gemini-4-neon:high:run
-claude/translate/-/S/- gemini-4-neon:high:run
-claude/translate/-/S/cap gemini-4-neon:high:run
-codex/translate/-/S/- gemini-4-neon:high:run
-codex/translate/-/S/cap gemini-4-neon:high:run
-agy/design/-/-/- gemini-4-neon:medium:run
-agy/design/-/-/cap gemini-4-neon:medium:run
-agy/design/-/S/- gemini-4-neon:high:run
-agy/design/-/S/cap gemini-4-neon:high:run
-agy/implement/-/S/- gemini-4-neon:high:run
-agy/implement/-/S/cap gemini-4-neon:high:run
-agy/review/claude/-/- gemini-4-neon:medium:run
-agy/review/claude/-/cap gemini-4-neon:medium:run
-agy/review/claude/S/- gemini-4-neon:high:run
-agy/review/claude/S/cap gemini-4-neon:high:run
-agy/review/openai/-/- gemini-4-neon:medium:run
-agy/review/openai/-/cap gemini-4-neon:medium:run
-agy/review/openai/S/- gemini-4-neon:high:run
-agy/review/openai/S/cap gemini-4-neon:high:run
-agy/read/-/S/- gemini-4-neon:high:run
-agy/read/-/S/cap gemini-4-neon:high:run
-agy/translate/-/S/- gemini-4-neon:high:run
-agy/translate/-/S/cap gemini-4-neon:high:run
+agy/design/-/-/- gemini-4-neon:high:run
+agy/design/-/-/cap gemini-4-neon:high:run
+agy/review/claude/-/- gemini-4-neon:high:run
+agy/review/claude/-/cap gemini-4-neon:high:run
+agy/review/openai/-/- gemini-4-neon:high:run
+agy/review/openai/-/cap gemini-4-neon:high:run
 """
 
 
@@ -373,14 +342,12 @@ class PlanBase(RouteBase):
 
 
 class RegistryTest(PlanBase):
-    def test_only_carbon_and_argon_are_gated_and_need_pro(self):
+    def test_only_carbon_is_gated_and_needs_pro(self):
         with open(os.path.join(os.path.dirname(HERE), "models.json"), encoding="utf-8") as f:
             data = json.load(f)
-        self.assertEqual({mid: m["min_plan"] for mid, m in data["models"].items() if "min_plan" in m},
-                         {CARBON: "pro", ARGON: "pro"})
+        self.assertEqual({mid: m["min_plan"] for mid, m in data["models"].items() if "min_plan" in m}, {CARBON: "pro"})
         self.assertEqual(route.min_plan(data["models"][CARBON]), "pro")
-        self.assertEqual(route.min_plan(data["models"][ARGON]), "pro")
-        self.assertEqual(route.min_plan(data["models"]["gemini-4-hydrogen"]), "free")
+        self.assertEqual(route.min_plan(data["models"][HELIUM]), "free")
         self.assertFalse(route.Router(data, {}, {}).ultra_ids("google"))  # no shipped model needs ultra
 
     def test_plan_levels_are_ordered(self):
@@ -410,19 +377,19 @@ class PlanNamedTest(PlanBase):
             r = self.router({"plans": {"google": named}})
             self.assertIs(r.plan_below(CARBON), below, named)
             self.assertIs(r.usable(CARBON, "high"), not below, named)
-            self.assertFalse(r.plan_below("gemini-4-hydrogen"), named)
-        self.assertFalse(self.router({"plans": {"google": "none"}}).usable("gemini-4-hydrogen", "high"))
+            self.assertFalse(r.plan_below(HELIUM), named)
+        self.assertFalse(self.router({"plans": {"google": "none"}}).usable(HELIUM, "high"))
 
     def test_acceptance_3_a_named_ultra_or_max_offers_carbon_without_a_list(self):
         for named in ("ultra", "max"):
             with self.subTest(named):
                 self.local({"plans": {"google": named}})
-                code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
-                # defaults.google.S puts gemini-4-neon:high before Carbon
+                code, r = self.go("--role", "design", "--grade", "A", "--json", "--host", "agy")
+                # defaults.google.A starts with Neon high
                 self.assertEqual((code, r["model"], r["effort"]), (0, "gemini-4-neon", "high"))
                 self.assertNotIn("plan_free_last:google", r["reason"])
-                self.override(defaults={"google": {"S": [CARBON + ":high", "gemini-4-neon:high"]}})
-                code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
+                self.override(defaults={"google": {"A": [CARBON + ":high", "gemini-4-neon:high"]}})
+                code, r = self.go("--role", "design", "--grade", "A", "--json", "--host", "agy")
                 self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "high"))  # the first override entry
                 os.remove(os.path.join(self.cfg, "models.override.json"))
         for named in ("pro", "free"):
@@ -466,6 +433,14 @@ class InferenceTest(PlanBase):
     def test_a_named_plan_wins_over_the_list(self):
         self.assertEqual(self.router(CARBON_IDS, plans={"google": "pro"}).plan("google"), "pro")
         self.assertEqual(self.router(FLASH_IDS, plans={"google": "max"}).plan("google"), "ultra")
+
+    def test_a_list_with_only_a_registered_model_below_b_is_free(self):
+        # every shipped google model reaches B, so the test's copy registers one that does not: its ids are no Pro-class evidence
+        self.models_edit(lambda d: d["models"].update({"gemini-sample-lite": {
+            "vendor": "google", "label": "Gemini Sample Lite", "grades": {"low": None, "medium": "C", "high": "C"}}}))
+        lite = ["gemini-sample-lite-low", "gemini-sample-lite-medium", "gemini-sample-lite-high"]
+        self.assertEqual(self.router(lite).plan("google"), "free")
+        self.assertEqual(self.router(lite + ["gemini-helium-high"]).plan("google"), "pro")  # a model that reaches B is
 
     def test_a_partner_id_is_no_evidence(self):
         self.assertEqual(self.router(FLASH_IDS + ["claude-opus-5-5-high", "claude-sonnet-5-5-medium"]).plan("google"), "free")
@@ -538,18 +513,18 @@ class AcceptanceTwoTest(PlanBase):
 
     def test_a_list_with_carbon_ids_infers_ultra_and_carbon_can_be_picked(self):
         self.local({"available": {"google": {"ids": PRO_IDS + CARBON_IDS}}})
-        code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
-        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "medium"))  # the ladder: Neon is not offered
+        code, r = self.go("--role", "design", "--grade", "A", "--json", "--host", "agy")
+        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "high"))  # the A ladder: Neon is not offered
         self.assertNotIn("plan_free_last:google", r["reason"])
         self.assertIn(CARBON, self.picked(self.table()))
 
     def test_carbon_stays_unpicked_when_the_list_does_not_offer_it_at_that_effort(self):
         self.local({"available": {"google": {"ids": PRO_IDS + ["gemini-4-carbon-low"]}}})
-        self.override(defaults={"google": {"A": [CARBON + ":low"]}})
+        self.override(defaults={"google": {"B": [CARBON + ":low"]}})
+        code, r = self.go("--role", "design", "--grade", "B", "--json", "--host", "agy")
+        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "low"))  # Carbon low is grade B
         code, r = self.go("--role", "design", "--grade", "A", "--json", "--host", "agy")
-        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "low"))  # Carbon low is grade A
-        code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
-        self.assertNotEqual(r["model"], CARBON)  # the list offers no S effort of Carbon
+        self.assertNotEqual(r["model"], CARBON)  # the list offers no A effort of Carbon
 
 
 class CarbonOnProTest(PlanBase):
@@ -573,8 +548,8 @@ class CarbonOnProTest(PlanBase):
             self.assertEqual(r.plan("google"), "pro", ids)
             self.assertTrue(r.usable(CARBON, "high"), ids)
         self.local({"available": {"google": {"ids": PRO_IDS + CARBON_IDS}}})
-        code, r = self.go("--role", "design", "--grade", "S", "--json", "--host", "agy")
-        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "medium"))
+        code, r = self.go("--role", "design", "--grade", "A", "--json", "--host", "agy")
+        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "high"))
         self.assertNotIn("plan_free_last:google", r["reason"])
 
     def test_no_fresh_list_is_free_and_excludes_carbon(self):
@@ -612,27 +587,29 @@ class CarbonOnProTest(PlanBase):
         for vendor in ("claude", "openai"):
             self.assertEqual(self.router({"plans": {vendor: "gold"}}).plan(vendor), "pro", vendor)
 
-    def test_argon_needs_the_pro_plan_like_carbon(self):
+    def test_a_second_pro_model_is_gated_like_carbon(self):
+        # Carbon is the only shipped min_plan model since Argon was retired: the test's copy gates Helium the same way
+        self.models_edit(lambda d: d["models"][HELIUM].update(min_plan="pro"))
         for named in ("free", "none"):
-            self.assertFalse(self.router({"plans": {"google": named}}).usable(ARGON, "high"), named)
-        self.assertFalse(self.router({}).usable(ARGON, "high"))  # no fresh list and no named plan: free
+            self.assertFalse(self.router({"plans": {"google": named}}).usable(HELIUM, "high"), named)
+        self.assertFalse(self.router({}).usable(HELIUM, "high"))  # no fresh list and no named plan: free
         for named in ("pro", "ultra", "max"):
-            self.assertTrue(self.router({"plans": {"google": named}}).usable(ARGON, "high"), named)
-        # a fresh list with an Argon id reads as pro and offers Argon
-        r = self.router({"available": {"google": {"ids": FLASH_IDS + ["gemini-4-argon-high"], "checked": today()}}})
+            self.assertTrue(self.router({"plans": {"google": named}}).usable(HELIUM, "high"), named)
+        # a fresh list with a Helium id reads as pro and offers Helium
+        r = self.router({"available": {"google": {"ids": FLASH_IDS + ["gemini-helium-high"], "checked": today()}}})
         self.assertEqual(r.plan("google"), "pro")
-        self.assertTrue(r.usable(ARGON, "high"))
-        # a free plan never routes to Argon, a pro plan can (a pin of it is honoured)
+        self.assertTrue(r.usable(HELIUM, "high"))
+        # a free plan never routes to Helium, a pro plan can (a pin of it is honoured)
         for named, picked in (("free", False), ("pro", True)):
             with self.subTest(named):
-                self.local({"plans": {"google": named}, "roles": {"implement": {"model": ARGON, "effort": "high"}}})
+                self.local({"plans": {"google": named}, "roles": {"implement": {"model": HELIUM, "effort": "high"}}})
                 code, r = self.go("--role", "implement", "--json", "--host", "agy")
                 self.assertEqual(code, 0)
-                self.assertEqual(r["model"] == ARGON, picked, r)
+                self.assertEqual(r["model"] == HELIUM, picked, r)
                 if not picked:
-                    self.assertIn("plan_below:" + ARGON, r["reason"])
+                    self.assertIn("plan_below:" + HELIUM, r["reason"])
         self.local({"plans": {"google": "free"}}, stamp=False)
-        self.assertNotIn(ARGON, self.picked(self.table(("agy", "codex"))))
+        self.assertNotIn(HELIUM, self.picked(self.table(("agy", "codex"))))
 
     def test_a_role_pin_of_carbon_is_honoured_on_pro(self):
         self.local({"plans": {"google": "pro"}, "roles": {"design": {"model": CARBON, "effort": "high"}}})
@@ -682,7 +659,7 @@ class TableUnchangedTest(PlanBase):
         return dict(self.pro(), **self.parse(ULTRA_DIFF_TEXT))
 
     def ultra_named(self):
-        """Named ultra with no list: neon is offered too and heads defaults.google.A and S, so Carbon needs a different ladder."""
+        """Named ultra with no list: neon is offered too and heads defaults.google.A, so the A cells differ from the Carbon list."""
         return dict(self.pro(), **self.parse(ULTRA_NAMED_DIFF_TEXT))
 
     def test_frozen_tables_are_sound(self):
@@ -746,7 +723,7 @@ class TableUltraCarbonTest(TableUnchangedTest):
         """Overrides the shipped-registry test: named pro is below Carbon's ultra, so Carbon stays out."""
         self.local({"plans": {"google": "pro"}}, stamp=False, plan_default=False)
         self.assertTrue(route.Router(self.models(), {"plans": {"google": "pro"}}, {}).plan_below(CARBON))
-        self.override(defaults={"google": {"S": [CARBON + ":high", "gemini-4-neon:high"]}})
+        self.override(defaults={"google": {"A": [CARBON + ":high", "gemini-4-neon:high"]}})
         self.assertNotIn(CARBON, "".join(self.grid().values()))
 
 
