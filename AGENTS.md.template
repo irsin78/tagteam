@@ -163,6 +163,10 @@ the same cause, or a review blocker was not fixed by the worker's fixes. Tell th
 ask first, with the reason and the rough cost in one line, before a raise to grade S or a second raise (subscription usage
 is shared with the user's own work). The router's notice states every raise. A unit whose difficulty is S from the start
 needs no question: the notice line tells.
+A unit that is delegated anyway and needs no judgment (a bulk rename, reformatting, moving files, filling a fixed
+pattern from a list) goes at grade D (`--grade D`). The grade lowers the model's cost only, not the cost of delegating
+(the brief, the worker re-reading code, the check of its result): a mechanical job small enough for a direct fix
+(section 2) stays with the orchestrator.
 Findings go back to the worker that wrote the change. After its fixes the orchestrator
 checks the new diff against the findings (Tier 2: the next review does this). A blocker still
 open after the fixes follows the raise rule above; still open after that, the unit is reported as blocked. A finding the
