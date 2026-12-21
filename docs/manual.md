@@ -158,7 +158,7 @@ a failure ends with `check: FAILED` (exit code 1), otherwise `check: ok`.
 - **live** (`--live`, uses tokens): runs the real CLI once as a marked worker and requires a valid role record. On Codex
   run it after trusting the hooks (section 1.2). The no-tool prompt checks live `UserPromptSubmit` role recording.
   Live `PreToolUse` protection is reported separately as `unverified`. On agy it starts `agy -p` with the
-  first google C-grade default model of `models.json`, mode `accept-edits`, an empty allow list and no host variables, and
+  first google default of the lowest grade that has one in `models.json` (another maker's model served by agy is skipped), mode `accept-edits`, an empty allow list and no host variables, and
   looks for a role record written after the start. If agy prints a conversation id the record named by it must say
   `worker` with host `agy`; if not, exactly one new agy record, a worker, counts as ok, and several new records leave the
   result `unverified`. An account that cannot use that model also gives `unverified`, not a failure.

@@ -1325,6 +1325,7 @@ class InstallTests(unittest.TestCase):
     # ---- agy --live ----------------------------------------------------------------------------
 
     MODELS_FOR_LIVE = {"vendors": {"google": {"cli": "agy", "model_arg": "{model}-{effort}"}},
+                       "models": {"gemini-3.8-flash": {"vendor": "google"}, "gemini-4-hydrogen": {"vendor": "google"}},
                        "defaults": {"google": {"C": ["gemini-3.8-flash:low", "gemini-4-hydrogen:low"]}}}
 
     def live_agy(self, body, models=None):
@@ -1415,7 +1416,38 @@ class InstallTests(unittest.TestCase):
         self.assertIn("live (agy): unverified (this account cannot use gemini-3.8-flash-low", out)
         code, out, _ = self.live_agy("record('a.json')\n", models={"vendors": {}})
         self.assertEqual(code, 0, out)
-        self.assertIn("live (agy): unverified (no google C-grade default model", out)
+        self.assertIn("live (agy): unverified (no google default model", out)
+
+    def test_live_agy_model_is_googles_own_cheapest_default(self):
+        """Without a google C cell the check takes the first default of the next grade, never another maker's model."""
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp) / ".claude" / "tagteam"
+            cdir.mkdir(parents=True)
+            models = {"vendors": {"google": {"model_arg": "{model}-{effort}"}},
+                      "models": {"sample-pro": {"vendor": "google"},
+                                 "other-maker@agy": {"vendor": "google", "maker": "claude", "cli_id": "other-maker"}},
+                      "defaults": {"google": {"S": [], "C": ["other-maker@agy:medium"],
+                                              "B": ["other-maker@agy:high", "sample-pro:medium"]}}}
+            (cdir / "models.json").write_text(json.dumps(models), encoding="utf-8")
+            self.assertEqual(install.agy_live_model(Path(tmp)), ("sample-pro-medium", "medium"))
+            unknown = [("only another maker's model", {"defaults": {"google": {"C": ["other-maker@agy:medium"]}}}),
+                       ("no registry", {"models": None}), ("a model the registry does not describe", {"models": {}}),
+                       ("a record that is not an object", {"models": {"sample-pro": "unexpected"}}),
+                       ("another vendor's model", {"models": {"sample-pro": {"vendor": "openai"}}}),
+                       ("an entry without an effort", {"defaults": {"google": {"B": ["sample-pro", "sample-pro:", ":medium"]}}}),
+                       ("no ladder", {"defaults": {"google": {}}}),
+                       ("a ladder that is not a list", {"defaults": {"google": {"C": {"sample-pro:medium": True}}}}),
+                       ("a malformed ladder before a good one",
+                        {"defaults": {"google": {"C": [7], "B": ["sample-pro:medium"]}}}),
+                       ("a malformed ladder after a good one",
+                        {"defaults": {"google": {"C": ["sample-pro:low"], "B": [7]}}}),
+                       ("a null ladder", {"defaults": {"google": {"C": None, "B": ["sample-pro:medium"]}}})]
+            for label, change in unknown:
+                data = {**models, **change}
+                if data["models"] is None:
+                    del data["models"]
+                (cdir / "models.json").write_text(json.dumps(data), encoding="utf-8")
+                self.assertIsNone(install.agy_live_model(Path(tmp)), label)
 
     def test_live_agy_without_the_cli_is_unverified(self):
         self.use_real_guard()

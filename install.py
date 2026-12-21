@@ -2606,14 +2606,30 @@ def codex_thread_id(stdout):
 
 
 def agy_live_model(target):
-    """(--model value, --effort value) for the agy live check: the first default of the C grade for google in the installed
-    models.json, written the way run.py writes the model argument (gemini-3.8-flash-low). None when it cannot be told."""
+    """(--model value, --effort value) for the agy live check: the first google default of the lowest grade that has one
+    (C, then B, A, S) in the installed models.json, written the way run.py writes the model argument (gemini-helium-medium).
+    Only an entry the registry shows as Google's own model counts (vendor google, no `maker`, no `cli_id`): another maker's
+    model served by agy draws on a separate quota and its id is not what the CLI is given, and an entry the registry does not
+    describe cannot be told apart from one. None when it cannot be told."""
     try:
         cfg = json.loads((target / ".claude/tagteam/models.json").read_text(encoding="utf-8"))
-        model, _, effort = cfg["defaults"]["google"]["C"][0].partition(":")
-        return cfg["vendors"]["google"].get("model_arg", "{model}").format(model=model, effort=effort), effort
+        registry = cfg["models"]
+        ladders = cfg["defaults"]["google"]
+        grades = [grade for grade in ("C", "B", "A", "S") if grade in ladders]
+        if not all(isinstance(ladders[grade], list) and all(isinstance(entry, str) for entry in ladders[grade])
+                   for grade in grades):
+            return None  # a malformed ladder, whichever grade it is in: nothing in this file is taken on trust
+        for grade in grades:
+            for entry in ladders[grade]:
+                model, _, effort = entry.rpartition(":")
+                info = registry.get(model)
+                if not model or not effort or not isinstance(info, dict) or info.get("vendor") != "google" \
+                        or "maker" in info or "cli_id" in info:
+                    continue
+                return cfg["vendors"]["google"].get("model_arg", "{model}").format(model=model, effort=effort), effort
     except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError):
-        return None
+        pass
+    return None
 
 
 def agy_conversation_id(stdout):
@@ -2667,7 +2683,7 @@ def live_check(target, host):
     else:  # accept-edits, not plan: plan mode puts "/plan " before the prompt; no allow rules: nothing is run
         model = agy_live_model(target)
         if not model:
-            return "unverified", "no google C-grade default model in the installed models.json"
+            return "unverified", "no google default model in the installed models.json"
         argv = base + ["-p", prompt, "--model", model[0], "--effort", model[1], "--mode", "accept-edits",
                        "--settings", '{"permissions":{"allow":[]}}', "--output-format", "json"]
     env = {k: v for k, v in os.environ.items() if k != "HARNESS_DELEGATE_RUN"}
