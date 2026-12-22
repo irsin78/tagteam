@@ -85,7 +85,7 @@ class CeilingTest(RouteBase):
         self.local({"roles": {"design": {"vendor": "openai", "effort": "xhigh", "hosts": ["claude-desktop"]}}})
         self.assertPick(self.route("design"), ASTRA, "xhigh")  # Sol xhigh is B: Astra is the A pair at xhigh
         self.local({"roles": {"design": {"vendor": "openai", "effort": "max", "hosts": ["claude-desktop"]}}})
-        self.assertPick(self.route("design"), SOL, "max")
+        self.assertPick(self.route("design"), ASTRA, "max")  # Astra max is S; Sol max is B, too low for A
         self.local({"tasks": {"deep": {"about": "x", "base": "design", "vendor": "openai", "effort": "xhigh"}}})
         r = self.assertPick(self.go("--task", "deep", "--json"), ASTRA, "xhigh")
         self.assertTrue(r["task_applied"])

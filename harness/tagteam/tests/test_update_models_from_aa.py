@@ -63,20 +63,21 @@ class ManualUpdateTest(unittest.TestCase):
         return code, stdout.getvalue(), stderr.getvalue(), fetch.call_count
 
     def test_only_derived_results_and_idempotent_write(self):
-        code, out, err, count = self.command()
+        code, out, err, count = self.command(page([row(index=35)]))  # Sol high below the B floor: only C remains
         self.assertEqual((code, err, count), (0, "", 1))
         self.assertIn("1 scored cells applied", out)
         first = self.path.read_bytes()
         stamp = self.path.stat().st_mtime_ns
         override = json.loads(first)
-        self.assertEqual(override["grades"], {"gpt-6.2-sol": {"high": "A"}})  # S is only for the top model
+        self.assertEqual(override["grades"], {"gpt-6.2-sol": {"high": "C"}})
         self.assertEqual(set(override["defaults"]), {"openai"})
-        self.assertEqual(override["defaults"]["openai"]["A"][0], "gpt-6.2-sol:high")
+        self.assertEqual(override["defaults"]["openai"]["C"][0], "gpt-6.2-sol:high")  # the cheaper C cell comes first
+        self.assertNotIn("gpt-6.2-sol:high", override["defaults"]["openai"]["B"])
         for forbidden in ("sample-secret", "0.13", '"index"', '"cost"'):
             self.assertNotIn(forbidden, out + first.decode())
         self.assertFalse((self.home / "cache" / "aa.json").exists())
         self.assertFalse((self.cdir / "bench.local.json").exists())
-        code, out, err, count = self.command()
+        code, out, err, count = self.command(page([row(index=35)]))
         self.assertEqual((code, err, count), (0, "", 1))
         self.assertIn("No file written", out)
         self.assertEqual((self.path.read_bytes(), self.path.stat().st_mtime_ns), (first, stamp))

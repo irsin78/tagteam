@@ -43,7 +43,7 @@ class AuthorOnlyForReviewTest(HostVendorBase):
         for role in PINNED:
             for author in (("--author-vendor", "claude", "--grade", "B"),
                            ("--author-model", "claude-sonnet-5-6", "--author-effort", "medium"),
-                           ("--author-vendor", "claude", "--author-model", "claude-sonnet-5-6", "--author-effort", "low")):
+                           ("--author-vendor", "claude", "--author-model", "claude-sonnet-5-6", "--author-effort", "high")):
                 with self.subTest(role=role, author=author):
                     plain = self.route(role, "--grade", "B", host="claude")[1]
                     code, r = self.route(role, *author, host="claude")
@@ -359,8 +359,8 @@ class UnchangedNoticeTest(HostVendorBase):
     """Acceptance 5: a host vendor result has the notice of the router before this change, byte for byte."""
 
     FROZEN = {
-        # regenerated 2026-12-22: with Claude 5.6 the A pick is Sonnet high and the B pick Sonnet medium (the designer pin followed it)
-        ("claude", "design"): "design -> claude-sonnet-5-6 (high, claude, grade A) via subagent designer, host=claude.",
+        # regenerated 2026-12-22: with Claude 5.6 the A pick is Opus medium and the B pick Sonnet medium (the designer pin followed it)
+        ("claude", "design"): "design -> claude-opus-5-6 (medium, claude, grade A) via subagent designer, host=claude.",
         ("claude", "implement"): "implement -> claude-sonnet-5-6 (medium, claude, grade B) via subagent implementer, host=claude.",
         ("claude-desktop", "implement"): "implement -> claude-sonnet-5-6 (medium, claude, grade B) via session, "
                                          "host=claude-desktop. Check orchestrator cap.",

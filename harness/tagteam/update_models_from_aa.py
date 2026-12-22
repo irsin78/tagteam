@@ -2,14 +2,18 @@
 
 Index v5.1 minimums are S 58, A 54, B 40, C 28; D has no score floor.
 S is only for each maker's top model (Claude Opus 5.6, GPT 6.3 Astra,
-Gemini 4 Carbon). A and B have no restriction besides the score. C excludes
+Gemini 4 Carbon) at high effort or above. A excludes the model that serves B
+(Claude Sonnet, GPT 6.2 Sol, Gemini Helium), so A goes to a stronger model.
+B has no restriction besides the score and the low rule below. C excludes
 each maker's bottom model and Google's own models. D is only the bottom
 Claude or OpenAI model above low.
 These restrictions are represented by the installed model policy's explicit
-exclusions, including for partner entries. Model grades cover every registered
-effort, but automatic grade selection uses only the configured efforts
-(grading.efforts: medium and high), so low is never picked automatically in
-any grade. Claude Fable 5.2 is a `candidate`: it keeps its installed grades,
+exclusions, including for partner entries. Low cells are excluded too: where
+low would be the cheapest pick, the grade takes the same model at medium,
+except when a higher grade already picks that medium cell. Then the grade
+stays at low (at present only C with Claude Sonnet 5.6). Model grades cover
+every registered effort, but automatic grade selection uses only the
+configured efforts (grading.efforts). Claude Fable 5.2 is a `candidate`: it keeps its installed grades,
 is not scored here and is never chosen automatically.
 These are the conditions of the current model set. Choose them again at each
 model update; they are not permanent rules.

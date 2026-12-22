@@ -359,9 +359,9 @@ them to the shipped values. Each one pins its host vendor's grade pick for the r
 
 | Host | Name | Model, effort | Tools or limits |
 |---|---|---|---|
-| Claude | `designer` | `claude-sonnet-5-6`, high | Read, Grep, Glob, Write; writes one design document |
+| Claude | `designer` | `claude-opus-5-6`, medium | Read, Grep, Glob, Write; writes one design document |
 | Claude | `implementer` | `claude-sonnet-5-6`, medium | Read, Write, Edit, Bash, Grep, Glob |
-| Claude | `reader` | `claude-sonnet-5-6`, medium | Read, Grep, Glob, Bash; read-only |
+| Claude | `reader` | `claude-sonnet-5-6`, low | Read, Grep, Glob, Bash; read-only |
 | Codex | `designer` | `gpt-6.3-astra`, medium | `.codex/agents/designer.toml`; writes one design document |
 | Codex | `implementer` | `gpt-6.2-sol`, medium | `.codex/agents/implementer.toml` |
 | Codex | `reader` | `gpt-6.1-terra`, medium | `.codex/agents/reader.toml` |
@@ -584,8 +584,8 @@ A vendor can set `max_effort` (`low`, `medium`, `high`, `xhigh` or `max`) in `mo
 usage. A role or task can explicitly pin a higher effort. An unknown effort is a configuration error (exit 2).
 
 **Grades.** Grades belong to a model at a specific effort. Each model's `grades` object maps efforts to grades S through D
-or `null` for an ungraded cell. Only the efforts in `grading.efforts` (now medium and high) are picked automatically; low,
-xhigh and max cells keep their grade for a pin, a raise or an author's grade. `defaults.<vendor>.<grade>` lists candidates in
+or `null` for an ungraded cell. Only the efforts in `grading.efforts` (now low, medium and high) are picked automatically;
+xhigh and max cells keep their grade for a pin, a raise or an author's grade. Most low cells are excluded from every grade (section 8.1). `defaults.<vendor>.<grade>` lists candidates in
 priority order, using strings such as `gpt-6.2-sol:medium`. Put one candidate on each line so a Git diff shows priority changes. Keep the registry and ladder order
 when editing because routing uses both. Distributions ship this baseline in `models.json`.
 
@@ -962,9 +962,12 @@ and effort pairs. The same Python command works across supported hosts.
 
 The script accepts only Intelligence Index v5.1. A cell gets the highest grade whose minimum its score reaches and whose
 `grading.excluded` list in `models.json` does not name it: S 58, A 54, B 40, C 28, D without a minimum. The exclusions are
-explicit cells: S is only for each maker's top model (Claude Opus 5.6, GPT 6.3 Astra, Gemini 4 Carbon); C excludes each
-maker's bottom model and Google's own models; D is only the bottom Claude or OpenAI model above low. A and B have no
-exclusions. Low is never picked automatically in any grade (`grading.efforts` is medium and high), and Claude Fable 5.2 is a
+explicit cells: S is only for each maker's top model (Claude Opus 5.6, GPT 6.3 Astra, Gemini 4 Carbon) at high effort or
+above; A excludes the model that serves B (Claude Sonnet, GPT 6.2 Sol, Gemini Helium), so A goes to a stronger model; C excludes each
+maker's bottom model and Google's own models; D is only the bottom Claude or OpenAI model above low. B excludes
+no model beyond the low cells. Low cells are excluded as well: where low would be the cheapest pick, the grade
+takes the same model at medium, except when a higher grade already picks that medium cell; then it stays at low (at present only C
+with Claude Sonnet 5.6, whose medium serves B). Claude Fable 5.2 is a
 `candidate`: the script leaves its installed grades alone and the router never chooses it by itself. These are the conditions
 of the current model set, chosen again at each model update, not permanent rules.
 With the 2026-12-22 measurements no Google cell reaches S either (Carbon high scores 55), so at present Google's own models offer no S, C or D, and such a request normally goes to another

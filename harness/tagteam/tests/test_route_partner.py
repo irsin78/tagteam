@@ -36,7 +36,7 @@ class PartnerBase(RouteBase):
 class RegistryTest(PartnerBase):
     def test_the_registration_matches_the_design(self):
         data = shipped()
-        for mid, vendor_grades in (("claude-opus-5-5@agy", {"low": "C", "medium": "B", "high": "B"}),
+        for mid, vendor_grades in (("claude-opus-5-5@agy", {"low": None, "medium": "B", "high": "B"}),
                                    ("claude-sonnet-5-5@agy", {"low": None, "medium": "C", "high": "C"})):
             m = data["models"][mid]
             self.assertEqual((m["vendor"], m["maker"], m["pool"], m["cli_id"], m["fallback_only"]),

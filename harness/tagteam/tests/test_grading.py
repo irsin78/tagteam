@@ -35,8 +35,8 @@ AA = {
 
 # the spec table (spec.md, grade rules 4)
 SPEC = {
-    "claude": {"S": "claude-opus-5-6:medium", "A": "claude-sonnet-5-6:high", "B": "claude-sonnet-5-6:medium",
-               "C": "claude-sonnet-5-6:medium", "D": "claude-haiku-5-5:medium"},
+    "claude": {"S": "claude-opus-5-6:high", "A": "claude-opus-5-6:medium", "B": "claude-sonnet-5-6:medium",
+               "C": "claude-sonnet-5-6:low", "D": "claude-haiku-5-5:medium"},
     "openai": {"S": "gpt-6.3-astra:high", "A": "gpt-6.3-astra:medium", "B": "gpt-6.2-sol:medium", "C": "gpt-6.1-terra:medium",
                "D": "gpt-6-luna:medium"},
     "google": {"S": None, "A": "gemini-4-neon:high", "B": "gemini-helium:medium",
@@ -87,7 +87,7 @@ class GradingTest(unittest.TestCase):
         sonnet = "claude-sonnet-5-6"
         haiku = "claude-haiku-5-5"
         astra = "gpt-6.3-astra"
-        # the shipped policy restricts neither B nor a low effort at C: the test's own policy does
+        # the shipped policy keeps Sonnet medium at B and Sonnet low at C (its one low cell): the test's own policy excludes both
         excluded = self.models["grading"]["excluded"]
         excluded["B"].append(sonnet + ":medium")
         excluded["C"].append(sonnet + ":low")
