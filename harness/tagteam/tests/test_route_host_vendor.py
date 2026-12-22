@@ -42,8 +42,8 @@ class AuthorOnlyForReviewTest(HostVendorBase):
     def test_author_vendor_does_not_move_pinned_roles(self):
         for role in PINNED:
             for author in (("--author-vendor", "claude", "--grade", "B"),
-                           ("--author-model", "claude-opus-5-5", "--author-effort", "medium"),
-                           ("--author-vendor", "claude", "--author-model", "claude-opus-5-5", "--author-effort", "high")):
+                           ("--author-model", "claude-sonnet-5-6", "--author-effort", "medium"),
+                           ("--author-vendor", "claude", "--author-model", "claude-sonnet-5-6", "--author-effort", "low")):
                 with self.subTest(role=role, author=author):
                     plain = self.route(role, "--grade", "B", host="claude")[1]
                     code, r = self.route(role, *author, host="claude")
@@ -112,12 +112,12 @@ class PinScopeTest(HostVendorBase):
 
     def test_an_explicit_other_vendor_drops_a_host_vendor_model_pin(self):
         # review finding 1: the model is the host vendor's, the vendor is not: the whole entry is another vendor's
-        self.local({"roles": {"implement": {"model": "claude-opus-5-5", "vendor": "openai"}},
-                    "models": {"claude-opus-5-5": {"enabled": False}}})
+        self.local({"roles": {"implement": {"model": "claude-sonnet-5-6", "vendor": "openai"}},
+                    "models": {"claude-sonnet-5-6": {"enabled": False}}})
         r = self.route("implement", host="claude")[1]
         self.assertEqual(r["vendor"], "claude")
         self.assertIn("pin_other_vendor:implement", r["reason"])
-        self.assertIn("roles.implement pin (claude-opus-5-5) not applied on host claude", r["notice"])
+        self.assertIn("roles.implement pin (claude-sonnet-5-6) not applied on host claude", r["notice"])
         self.assertOnHost(r)
 
     def test_validation_is_no_earlier_than_before(self):
@@ -148,8 +148,8 @@ class PinScopeTest(HostVendorBase):
         self.assertOffHost(r, "claude", "roles.implement pin in models.local.json")
 
     def test_same_vendor_pin_applies_everywhere_it_matches(self):
-        self.local({"roles": {"implement": {"model": "claude-sonnet-5-5"}}})
-        r = self.assertPick(self.route("implement", host="claude"), "claude-sonnet-5-5", "high")
+        self.local({"roles": {"implement": {"model": "claude-opus-5-6"}}})
+        r = self.assertPick(self.route("implement", host="claude"), "claude-opus-5-6", "medium")
         self.assertIn("user_override", r["reason"])
         r = self.route("implement", host="codex")[1]
         self.assertEqual(r["vendor"], "openai")
@@ -164,13 +164,13 @@ class PinScopeTest(HostVendorBase):
                 self.assertFalse([x for x in r["reason"] if x.startswith("pin_other_vendor")], r["reason"])
 
     def test_review_and_translate_pins_apply_on_every_host(self):
-        self.local({"roles": {"review": {"model": SOL}, "translate": {"model": "claude-sonnet-5-5"}}})
+        self.local({"roles": {"review": {"model": SOL}, "translate": {"model": "claude-sonnet-5-6"}}})
         for host in route.HOSTS:
             with self.subTest(host):
                 r = self.route("review", "--author-vendor", "google", host=host)[1]
                 self.assertEqual(r["model"], SOL)
                 self.assertNotIn("not applied", r["notice"])
-                self.assertEqual(self.route("translate", host=host)[1]["model"], "claude-sonnet-5-5")
+                self.assertEqual(self.route("translate", host=host)[1]["model"], "claude-sonnet-5-6")
 
     def test_bad_hosts_is_a_config_error(self):
         for hosts in (["claude", "vscode"], "claude", {"claude": 1}, None):
@@ -300,7 +300,7 @@ class OffHostCauseTest(HostVendorBase):
         self.assertOffHost(r, "claude", "no usable claude model")
 
     def test_no_usable_host_vendor_model(self):
-        self.local({"models": {m: {"enabled": False} for m in ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5",
+        self.local({"models": {m: {"enabled": False} for m in ("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6",
                                                               "claude-haiku-5-5")}})
         r = self.route("implement", host="claude")[1]
         self.assertOffHost(r, "claude", "no usable claude model")
@@ -359,10 +359,10 @@ class UnchangedNoticeTest(HostVendorBase):
     """Acceptance 5: a host vendor result has the notice of the router before this change, byte for byte."""
 
     FROZEN = {
-        # regenerated 2026-12-21: with the AA Index v5.1 floors the A pick is Fable medium (the designer pin followed it)
-        ("claude", "design"): "design -> claude-fable-5-2 (medium, claude, grade A) via subagent designer, host=claude.",
-        ("claude", "implement"): "implement -> claude-opus-5-5 (medium, claude, grade B) via subagent implementer, host=claude.",
-        ("claude-desktop", "implement"): "implement -> claude-opus-5-5 (medium, claude, grade B) via session, "
+        # regenerated 2026-12-22: with Claude 5.6 the A pick is Sonnet high and the B pick Sonnet medium (the designer pin followed it)
+        ("claude", "design"): "design -> claude-sonnet-5-6 (high, claude, grade A) via subagent designer, host=claude.",
+        ("claude", "implement"): "implement -> claude-sonnet-5-6 (medium, claude, grade B) via subagent implementer, host=claude.",
+        ("claude-desktop", "implement"): "implement -> claude-sonnet-5-6 (medium, claude, grade B) via session, "
                                          "host=claude-desktop. Check orchestrator cap.",
         ("codex", "read"): "read -> gpt-6.1-terra (medium, openai, grade C) via subagent reader, host=codex.",
         # regenerated 2026-12-21: Gemini Helium replaced the retired Hydrogen as google's B pick (AA Index v5.1)

@@ -222,8 +222,10 @@ keeps the reasons.
 A grade states the capability required for a unit of work. The distributed `models.json` records the grade of each
 registered model and effort pair and an ordered list of eligible pairs for each vendor and grade. The router starts with
 the first eligible pair it can use. A cell's own grade is the highest grade it qualifies for, or `null` when ungraded.
-Normally the ladders use low, medium and high effort. Higher efforts remain available through an explicit raise or pin,
-subject to the vendor's effort limit for a raise.
+The ladders use the efforts in `grading.efforts`, at present medium and high. Low remains available through a pin, and higher
+efforts through an explicit raise or pin, subject to the vendor's effort limit for a raise. Which efforts are automatic, which
+models a grade excludes and which model is only a `candidate` (graded, never chosen automatically) are conditions of the
+current model set: they are chosen again at each model update.
 
 The optional project override supplies replacement grades and ladders against a fingerprint of the distributed baseline.
 Both files use model IDs and effort names. Source-specific measurements and grading rules belong to the tool that produces

@@ -1,24 +1,18 @@
 {
   "schema": 1,
-  "updated": "2026-12-21",
+  "updated": "2026-12-22",
   "grading": {
     "efforts": [
-      "low",
       "medium",
       "high"
     ],
     "excluded": {
       "S": [
-        "claude-opus-5-5:low",
-        "claude-opus-5-5:medium",
-        "claude-opus-5-5:high",
-        "claude-opus-5-5:xhigh",
-        "claude-opus-5-5:max",
-        "claude-sonnet-5-5:low",
-        "claude-sonnet-5-5:medium",
-        "claude-sonnet-5-5:high",
-        "claude-sonnet-5-5:xhigh",
-        "claude-sonnet-5-5:max",
+        "claude-sonnet-5-6:low",
+        "claude-sonnet-5-6:medium",
+        "claude-sonnet-5-6:high",
+        "claude-sonnet-5-6:xhigh",
+        "claude-sonnet-5-6:max",
         "claude-haiku-5-5:low",
         "claude-haiku-5-5:medium",
         "claude-haiku-5-5:high",
@@ -52,47 +46,17 @@
         "claude-sonnet-5-5@agy:medium",
         "claude-sonnet-5-5@agy:high"
       ],
-      "B": [
-        "claude-sonnet-5-5:low",
-        "claude-sonnet-5-5:medium",
-        "claude-sonnet-5-5:high",
-        "claude-sonnet-5-5:xhigh",
-        "claude-sonnet-5-5:max",
-        "claude-haiku-5-5:low",
-        "claude-haiku-5-5:medium",
-        "claude-haiku-5-5:high",
-        "claude-haiku-5-5:xhigh",
-        "claude-haiku-5-5:max",
-        "gpt-6.1-terra:low",
-        "gpt-6.1-terra:medium",
-        "gpt-6.1-terra:high",
-        "gpt-6.1-terra:xhigh",
-        "gpt-6-luna:low",
-        "gpt-6-luna:medium",
-        "gpt-6-luna:high",
-        "gpt-6-luna:xhigh",
-        "claude-sonnet-5-5@agy:low",
-        "claude-sonnet-5-5@agy:medium",
-        "claude-sonnet-5-5@agy:high"
-      ],
+      "B": [],
       "C": [
-        "claude-fable-5-2:low",
-        "claude-opus-5-5:low",
-        "claude-sonnet-5-5:low",
         "claude-haiku-5-5:low",
         "claude-haiku-5-5:medium",
         "claude-haiku-5-5:high",
         "claude-haiku-5-5:xhigh",
         "claude-haiku-5-5:max",
-        "gpt-6.3-astra:low",
-        "gpt-6.2-sol:low",
-        "gpt-6.1-terra:low",
         "gpt-6-luna:low",
         "gpt-6-luna:medium",
         "gpt-6-luna:high",
         "gpt-6-luna:xhigh",
-        "claude-opus-5-5@agy:low",
-        "claude-sonnet-5-5@agy:low",
         "gemini-4-neon:low",
         "gemini-4-neon:medium",
         "gemini-4-neon:high",
@@ -111,16 +75,16 @@
         "claude-fable-5-2:high",
         "claude-fable-5-2:xhigh",
         "claude-fable-5-2:max",
-        "claude-opus-5-5:low",
-        "claude-opus-5-5:medium",
-        "claude-opus-5-5:high",
-        "claude-opus-5-5:xhigh",
-        "claude-opus-5-5:max",
-        "claude-sonnet-5-5:low",
-        "claude-sonnet-5-5:medium",
-        "claude-sonnet-5-5:high",
-        "claude-sonnet-5-5:xhigh",
-        "claude-sonnet-5-5:max",
+        "claude-opus-5-6:low",
+        "claude-opus-5-6:medium",
+        "claude-opus-5-6:high",
+        "claude-opus-5-6:xhigh",
+        "claude-opus-5-6:max",
+        "claude-sonnet-5-6:low",
+        "claude-sonnet-5-6:medium",
+        "claude-sonnet-5-6:high",
+        "claude-sonnet-5-6:xhigh",
+        "claude-sonnet-5-6:max",
         "claude-haiku-5-5:low",
         "gpt-6.3-astra:low",
         "gpt-6.3-astra:medium",
@@ -178,29 +142,25 @@
   "defaults": {
     "claude": {
       "S": [
-        "claude-fable-5-2:high"
+        "claude-opus-5-6:medium",
+        "claude-opus-5-6:high"
       ],
       "A": [
-        "claude-fable-5-2:medium",
-        "claude-fable-5-2:high"
+        "claude-sonnet-5-6:high",
+        "claude-opus-5-6:medium",
+        "claude-opus-5-6:high"
       ],
       "B": [
-        "claude-opus-5-5:medium",
-        "claude-fable-5-2:low",
-        "claude-opus-5-5:high",
-        "claude-fable-5-2:medium",
-        "claude-fable-5-2:high"
+        "claude-sonnet-5-6:medium",
+        "claude-sonnet-5-6:high",
+        "claude-opus-5-6:medium",
+        "claude-opus-5-6:high"
       ],
       "C": [
-        "claude-sonnet-5-5:medium",
-        "claude-sonnet-5-5:high",
-        "claude-opus-5-5:medium",
-        "claude-opus-5-5:high",
-        "claude-fable-5-2:medium",
-        "claude-fable-5-2:high",
-        "claude-opus-5-5:max",
-        "claude-sonnet-5-5:max",
-        "claude-fable-5-2:max"
+        "claude-sonnet-5-6:medium",
+        "claude-sonnet-5-6:high",
+        "claude-opus-5-6:medium",
+        "claude-opus-5-6:high"
       ],
       "D": [
         "claude-haiku-5-5:medium",
@@ -248,7 +208,6 @@
         "claude-opus-5-5@agy:high",
         "gemini-4-neon:high",
         "gemini-4-carbon:medium",
-        "gemini-4-carbon:low",
         "gemini-4-carbon:high"
       ],
       "C": [
@@ -262,7 +221,9 @@
   "unregistered": {
     "claude": {
       "claude-fable-5-1": "superseded by a registered newer version 2026-11-17",
-      "claude-opus-5": "superseded by a registered newer version 2026-11-17"
+      "claude-opus-5": "superseded by a registered newer version 2026-11-17",
+      "claude-opus-5-5": "superseded by a registered newer version 2026-12-22",
+      "claude-sonnet-5-5": "superseded by a registered newer version 2026-12-22"
     },
     "openai": {
       "gpt-6.2-astra": "superseded by a registered newer version 2026-12-12",
@@ -294,25 +255,25 @@
   },
   "models": {
     "claude-fable-5-2": {
-      "vendor": "claude", "grades": {"low": "B", "medium": "A", "high": "S", "xhigh": "S", "max": "S"}
+      "vendor": "claude", "candidate": true, "grades": {"low": "B", "medium": "A", "high": "S", "xhigh": "S", "max": "S"}
     },
-    "claude-opus-5-5": {
-      "vendor": "claude", "grades": {"low": null, "medium": "B", "high": "B", "xhigh": "A", "max": "A"}
+    "claude-opus-5-6": {
+      "vendor": "claude", "grades": {"low": "S", "medium": "S", "high": "S", "xhigh": "S", "max": "S"}
     },
-    "claude-sonnet-5-5": {
-      "vendor": "claude", "grades": {"low": null, "medium": "C", "high": "C", "xhigh": "C", "max": "C"}
+    "claude-sonnet-5-6": {
+      "vendor": "claude", "grades": {"low": "B", "medium": "B", "high": "A", "xhigh": "A", "max": "A"}
     },
     "claude-haiku-5-5": {
       "vendor": "claude", "grades": {"low": null, "medium": "D", "high": "D", "xhigh": "D", "max": "D"}
     },
     "gpt-6.3-astra": {
-      "vendor": "openai", "grades": {"low": null, "medium": "A", "high": "S", "xhigh": "S", "max": "S"}
+      "vendor": "openai", "grades": {"low": "C", "medium": "A", "high": "S", "xhigh": "S", "max": "S"}
     },
     "gpt-6.2-sol": {
-      "vendor": "openai", "grades": {"low": null, "medium": "B", "high": "B", "xhigh": "B", "max": "A"}
+      "vendor": "openai", "grades": {"low": "C", "medium": "B", "high": "B", "xhigh": "B", "max": "A"}
     },
     "gpt-6.1-terra": {
-      "vendor": "openai", "grades": {"low": null, "medium": "C", "high": "C", "xhigh": "C"}
+      "vendor": "openai", "grades": {"low": null, "medium": "C", "high": "C", "xhigh": "B"}
     },
     "gpt-6-luna": {
       "vendor": "openai", "grades": {"low": null, "medium": "D", "high": "D", "xhigh": "D"}
@@ -329,7 +290,7 @@
     "claude-opus-5-5@agy": {
       "vendor": "google", "maker": "claude", "pool": "google-partner", "cli_id": "claude-opus-5-5",
       "fallback_only": true, "label": "Claude Opus 5.5 (agy)",
-      "grades": {"low": null, "medium": "B", "high": "B"}
+      "grades": {"low": "C", "medium": "B", "high": "B"}
     },
     "claude-sonnet-5-5@agy": {
       "vendor": "google", "maker": "claude", "pool": "google-partner", "cli_id": "claude-sonnet-5-5",

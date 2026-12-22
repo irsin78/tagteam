@@ -1509,17 +1509,26 @@ def retire_skills(rep, target):
 
 def ensure_available(target):
     """With no "available" lists in models.local.json yet, ask the vendor CLIs once, so routes skip
-    models this machine's plans do not offer. Never fails the install."""
+    models this machine's plans do not offer. Also when the Claude list names a model that models.json no longer
+    registers: that list holds registered ids (the CLI only names families), so after an update to a newer Claude
+    version it would hide the new model until the next daily refresh. Never fails the install."""
     collector, local = target / COLLECTOR_REL, target / ".claude/tagteam/models.local.json"
     try:
         data = json.loads(local.read_text(encoding="utf-8")) if local.is_file() else {}
-        vendors = json.loads((target / ".claude/tagteam/models.json").read_text(encoding="utf-8")).get("vendors") or {}
-        have = set(data.get("available") or {})
-        plans = data.get("plans") or {}
-    except (OSError, ValueError, AttributeError):
+        cfg = json.loads((target / ".claude/tagteam/models.json").read_text(encoding="utf-8"))
+        have = dict(data.get("available") or {})
+        plans = dict(data.get("plans") or {})
+        vendors = cfg.get("vendors") or {}
+        want = {v for v in vendors if not (isinstance(plans.get(v), str) and plans[v].strip().lower() == "none")}
+        registered = set(cfg.get("models") or {})
+    except (OSError, ValueError, AttributeError, TypeError):
         return
-    want = {v for v in vendors if not (isinstance(plans.get(v), str) and plans[v].strip().lower() == "none")}
-    if not collector.is_file() or (have and want <= have):  # retry while some vendor has no list yet
+    claude = have.get("claude")
+    ids = claude.get("ids") if isinstance(claude, dict) else None
+    if "claude" in have and not (isinstance(ids, list) and all(isinstance(i, str) and i in registered for i in ids)):
+        del have["claude"]  # malformed or outdated: the same as no list
+    if not collector.is_file() or (vendors and not want) or (have and want <= set(have)):
+        # nothing to ask for, or every wanted vendor has its list (else retry)
         return
     ok, text = run_collector(collector, "--write-available", 30, 150)
     if ok and "wrote available" in text:

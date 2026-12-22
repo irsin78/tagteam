@@ -1,8 +1,8 @@
 ---
 name: designer
-description: "Design worker. Writes one design document (approach, units, interfaces, acceptance checks) at the path given in the brief; writes no code or tests. Runs on the most capable and most expensive model, so use it only for a design decision the orchestrator cannot settle cheaply. Do not use it for small fixes, implementation, reviews or plain reading."
-model: claude-fable-5-2
-effort: medium
+description: "Design worker. Writes one design document (approach, units, interfaces, acceptance checks) at the path given in the brief; writes no code or tests. Each run costs tokens for the brief, reading the code and checking the result, so use it only for a design decision the orchestrator cannot settle cheaply. Do not use it for small fixes, implementation, reviews or plain reading."
+model: claude-sonnet-5-6
+effort: high
 tools: Read, Grep, Glob, Write
 ---
 

@@ -5,7 +5,7 @@ Options: `route.py --help`. Launch kinds (session, subagent, run) and what each 
 `cycle`, hosts.md. Grading and routing rules: docs/design.md, section 7.
 
 Grades and selection order come from the installed models.json and an optional compatible project override (never a higher grade,
-a higher effort, xhigh or max by itself). A review needs the author's grade (--grade, or --author-model with --author-effort,
+a higher effort or an effort outside grading.efforts by itself). A review needs the author's grade (--grade, or --author-model with --author-effort,
 whose cell grade is then the base; an "orchestrators" id as --author-model takes --grade, the unit's difficulty, as the
 base), on every host alike. Raises are explicit: --grade above the role's grade (a review: the author's) or --raise-effort; each is stated in the notice and tagged raised: in the reason, and ask_user is true
 only when a raise reaches S or xhigh/max. When a vendor has no qualifying cell the route goes to another vendor at the same

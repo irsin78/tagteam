@@ -76,10 +76,10 @@ class CeilingTest(RouteBase):
         self.assertIs(r["ask_user"], True)
 
     def test_the_limit_is_the_vendors_own(self):
-        self.override(defaults={"claude": {"S": ["claude-fable-5-2:high"]}})
-        self.assertPick(self.route("design", "--grade", "S"), "claude-fable-5-2", "high")
+        self.override(defaults={"claude": {"S": ["claude-opus-5-6:high"]}})
+        self.assertPick(self.route("design", "--grade", "S"), "claude-opus-5-6", "high")
         # claude has no max_effort: a raise may go above high
-        self.assertPick(self.route("design", "--grade", "S", "--raise-effort"), "claude-fable-5-2", "xhigh")
+        self.assertPick(self.route("design", "--grade", "S", "--raise-effort"), "claude-opus-5-6", "xhigh")
 
     def test_a_user_effort_above_the_limit_is_honoured(self):
         self.local({"roles": {"design": {"vendor": "openai", "effort": "xhigh", "hosts": ["claude-desktop"]}}})

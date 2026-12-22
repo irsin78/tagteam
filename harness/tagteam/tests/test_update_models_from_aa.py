@@ -18,7 +18,7 @@ import route
 import update_models_from_aa as aa
 
 
-def row(name="GPT 6.2 Sol", slug="gpt-6-2-sol", creator="OpenAI", effort="Low", index=56):
+def row(name="GPT 6.2 Sol", slug="gpt-6-2-sol", creator="OpenAI", effort="High", index=56):
     return {
         "name": "%s (%s)" % (name, effort),
         "slug": "%s-%s" % (slug, effort.lower()),
@@ -69,9 +69,9 @@ class ManualUpdateTest(unittest.TestCase):
         first = self.path.read_bytes()
         stamp = self.path.stat().st_mtime_ns
         override = json.loads(first)
-        self.assertEqual(override["grades"], {"gpt-6.2-sol": {"low": "A"}})  # S is only for the top model
+        self.assertEqual(override["grades"], {"gpt-6.2-sol": {"high": "A"}})  # S is only for the top model
         self.assertEqual(set(override["defaults"]), {"openai"})
-        self.assertEqual(override["defaults"]["openai"]["A"][0], "gpt-6.2-sol:low")
+        self.assertEqual(override["defaults"]["openai"]["A"][0], "gpt-6.2-sol:high")
         for forbidden in ("sample-secret", "0.13", '"index"', '"cost"'):
             self.assertNotIn(forbidden, out + first.decode())
         self.assertFalse((self.home / "cache" / "aa.json").exists())

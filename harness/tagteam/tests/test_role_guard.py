@@ -885,10 +885,10 @@ class RoleGuardTest(GuardCase):
             self.assertEqual(self.start_lines(), [pending()], data)
 
     def test_pin_notice_one_line_per_pin(self):
-        self.local({"roles": {"implement": {"model": "claude-opus-5-5", "effort": "medium"},
+        self.local({"roles": {"implement": {"model": "claude-opus-5-6", "effort": "medium"},
                               "design": {"model": "claude-fable-5-2"}}})
         self.assertEqual(self.start_lines()[1:],
-                         ["TAGTEAM: pin implement - claude-opus-5-5 medium (hosts: claude-desktop, claude)",
+                         ["TAGTEAM: pin implement - claude-opus-5-6 medium (hosts: claude-desktop, claude)",
                           "TAGTEAM: pin design - claude-fable-5-2 (hosts: claude-desktop, claude)"])
 
     def test_pin_notice_shows_the_hosts_list(self):
@@ -896,8 +896,8 @@ class RoleGuardTest(GuardCase):
         self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin implement - gpt-6.2-sol high (hosts: claude, codex)"])
 
     def test_pin_notice_empty_hosts_list_shows_none(self):
-        self.local({"roles": {"implement": {"model": "claude-opus-5-5", "hosts": []}}})
-        self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin implement - claude-opus-5-5 (hosts: none)"])
+        self.local({"roles": {"implement": {"model": "claude-opus-5-6", "hosts": []}}})
+        self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin implement - claude-opus-5-6 (hosts: none)"])
 
     def test_pin_notice_skips_null_hosts(self):
         self.local({"roles": {"implement": {"model": "gpt-6.2-sol", "hosts": None}}})
@@ -918,9 +918,9 @@ class RoleGuardTest(GuardCase):
         self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin design - openai xhigh (hosts: codex)"])
 
     def test_pin_notice_model_and_vendor_must_both_be_the_host_vendor(self):
-        self.local({"roles": {"implement": {"model": "claude-opus-5-5", "vendor": "openai"},
+        self.local({"roles": {"implement": {"model": "claude-opus-5-6", "vendor": "openai"},
                               "design": {"model": "gpt-6.2-sol", "vendor": "openai"}}})
-        self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin implement - claude-opus-5-5 (hosts: none)",
+        self.assertEqual(self.start_lines()[1:], ["TAGTEAM: pin implement - claude-opus-5-6 (hosts: none)",
                                                   "TAGTEAM: pin design - gpt-6.2-sol (hosts: codex)"])
 
     def test_pin_notice_effort_or_grade_only_pin_shows_all(self):

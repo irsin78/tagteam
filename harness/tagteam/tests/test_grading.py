@@ -11,14 +11,14 @@ import update_models_from_aa as aa  # noqa: E402
 
 SHIPPED = os.path.join(os.path.dirname(HERE), "models.json")
 
-# Artificial Analysis Index v5.1 (index, cost per task) of 2026-12-20, the benchmark the spec table and the shipped grades come from
+# Artificial Analysis Index v5.1 (index, cost per task) of 2026-12-22, the benchmark the spec table and the shipped grades come from
 AA = {
     "claude-fable-5-2": {"low": (51, 3.74), "medium": (54, 4.61), "high": (58, 11), "xhigh": (59, 18.26),
                          "max": (62, 32.63)},
-    "claude-opus-5-5": {"low": (32, 1.16), "medium": (45, 2.91), "high": (48, 4.17), "xhigh": (54, 7.4),
-                        "max": (55, 12.22)},
-    "claude-sonnet-5-5": {"low": (23, 0.63), "medium": (28, 0.94), "high": (38, 1.98), "xhigh": (46, 4.96),
-                          "max": (52, 12.25)},
+    "claude-opus-5-6": {"low": (59, 1.44), "medium": (59, 1.62), "high": (61, 2.2), "xhigh": (62, 3.48),
+                        "max": (65, 11.56)},
+    "claude-sonnet-5-6": {"low": (46, 0.56), "medium": (49, 0.74), "high": (54, 1.42), "xhigh": (57, 2.83),
+                          "max": (59, 7.89)},
     "claude-haiku-5-5": {"low": (17, 0.18), "medium": (22, 0.46), "high": (26, 0.84), "xhigh": (31, 1.33),
                          "max": (34, 2.28)},
     "gpt-6.3-astra": {"low": (39, 0.41), "medium": (54, 1.2), "high": (58, 2.39), "xhigh": (59, 3.37),
@@ -35,8 +35,8 @@ AA = {
 
 # the spec table (spec.md, grade rules 4)
 SPEC = {
-    "claude": {"S": "claude-fable-5-2:high", "A": "claude-fable-5-2:medium", "B": "claude-opus-5-5:medium",
-               "C": "claude-sonnet-5-5:medium", "D": "claude-haiku-5-5:medium"},
+    "claude": {"S": "claude-opus-5-6:medium", "A": "claude-sonnet-5-6:high", "B": "claude-sonnet-5-6:medium",
+               "C": "claude-sonnet-5-6:medium", "D": "claude-haiku-5-5:medium"},
     "openai": {"S": "gpt-6.3-astra:high", "A": "gpt-6.3-astra:medium", "B": "gpt-6.2-sol:medium", "C": "gpt-6.1-terra:medium",
                "D": "gpt-6-luna:medium"},
     "google": {"S": None, "A": "gemini-4-neon:high", "B": "gemini-helium:medium",
@@ -69,24 +69,28 @@ class GradingTest(unittest.TestCase):
                 self.assertEqual(hit and "%s:%s" % hit, expected)
 
     def test_cost_score_model_order_and_unknown_values(self):
-        fable, opus = ("claude-fable-5-2", "low"), ("claude-opus-5-5", "medium")
+        opus, sonnet = ("claude-opus-5-6", "medium"), ("claude-sonnet-5-6", "medium")
         for left, right, expected in (
-                ((54, 3), (48, 2), opus),
-                ((54, 2), (48, 2), fable),
-                ((48, 2), (48, 2), fable),
-                ((54, None), (48, 9), opus),
-                ((54, None), (48, None), fable),
-                ((48, None), None, fable),
-                (None, None, opus)):
+                ((54, 3), (48, 2), sonnet),
+                ((54, 2), (48, 2), opus),
+                ((48, 2), (48, 2), opus),
+                ((54, None), (48, 9), sonnet),
+                ((54, None), (48, None), opus),
+                ((48, None), None, opus),
+                (None, None, sonnet)):
             with self.subTest(left=left, right=right):
-                values = {c: v for c, v in ((fable, left), (opus, right)) if v is not None}
+                values = {c: v for c, v in ((opus, left), (sonnet, right)) if v is not None}
                 data = self.effective(values)
                 self.assertEqual(grading.ladder(data, "claude", "B")[0], expected)
 
     def test_grade_specific_exclusions_and_efforts(self):
-        sonnet = "claude-sonnet-5-5"
+        sonnet = "claude-sonnet-5-6"
         haiku = "claude-haiku-5-5"
         astra = "gpt-6.3-astra"
+        # the shipped policy restricts neither B nor a low effort at C: the test's own policy does
+        excluded = self.models["grading"]["excluded"]
+        excluded["B"].append(sonnet + ":medium")
+        excluded["C"].append(sonnet + ":low")
         data = self.effective({
             (sonnet, "medium"): (45, 0.01), (sonnet, "low"): (30, 0.01),
             (haiku, "high"): (60, 0.01), (astra, "xhigh"): (59, 0.01),

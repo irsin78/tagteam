@@ -214,11 +214,11 @@ class FreshnessTest(CacheBase):
     def test_the_claude_listing_is_project_independent(self):
         raw = {"families": ["opus", "sonnet"]}
         mine = mc.listing_for("claude", raw, self.models)["ids"]
-        self.assertIn("claude-opus-5-5", mine)
+        self.assertIn("claude-opus-5-6", mine)
         self.assertFalse([i for i in mine if "fable" in i or "haiku" in i])
         other = copy.deepcopy(self.models)
         other["models"] = {k: v for k, v in other["models"].items() if "opus" not in k}
-        self.assertNotIn("claude-opus-5-5", mc.listing_for("claude", raw, other)["ids"])
+        self.assertNotIn("claude-opus-5-6", mc.listing_for("claude", raw, other)["ids"])
         with self.assertRaises(ValueError):
             mc.listing_for("claude", {"families": ["nothing"]}, self.models)
 

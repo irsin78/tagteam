@@ -36,24 +36,28 @@ class PartnerBase(RouteBase):
 class RegistryTest(PartnerBase):
     def test_the_registration_matches_the_design(self):
         data = shipped()
-        for mid, vendor_grades in (("claude-opus-5-5@agy", {"low": None, "medium": "B", "high": "B"}),
+        for mid, vendor_grades in (("claude-opus-5-5@agy", {"low": "C", "medium": "B", "high": "B"}),
                                    ("claude-sonnet-5-5@agy", {"low": None, "medium": "C", "high": "C"})):
             m = data["models"][mid]
             self.assertEqual((m["vendor"], m["maker"], m["pool"], m["cli_id"], m["fallback_only"]),
                              ("google", "claude", "google-partner", mid.split("@")[0], True))
             self.assertEqual(m["grades"], vendor_grades)
-            # the same grades as the Claude Code entry of the same model at the shared efforts
-            twin = data["models"][mid.split("@")[0]]["grades"]
-            self.assertTrue(all(twin[e] == g for e, g in m["grades"].items()), mid)
+            # the same grades as the Claude Code entry of the same model at the shared efforts; when Claude Code has moved to a
+            # newer version than agy offers (now: 5.6 and 5.5), there is no such entry and the version is listed as superseded
+            twin = data["models"].get(mid.split("@")[0])
+            if twin:
+                self.assertTrue(all(twin["grades"][e] == g for e, g in m["grades"].items()), mid)
+            else:
+                self.assertIn("superseded", data["unregistered"]["claude"][mid.split("@")[0]])
         for gone in ("claude-opus-5-5", "claude-sonnet-5-5"):
             self.assertNotIn(gone, data["unregistered"]["google"])
         self.assertEqual(data["unregistered"]["google"]["gpt-oss-120b"], "below the routing grade at the efforts offered")
 
     def test_resolvers(self):
         m = shipped()["models"]
-        self.assertEqual([route.model_maker(m[k]) for k in ("claude-opus-5-5", "gemini-4-neon", "claude-opus-5-5@agy")],
+        self.assertEqual([route.model_maker(m[k]) for k in ("claude-opus-5-6", "gemini-4-neon", "claude-opus-5-5@agy")],
                          ["claude", "google", "claude"])
-        self.assertEqual([route.model_pool(m[k]) for k in ("claude-opus-5-5", "gemini-4-neon", "claude-sonnet-5-5@agy")],
+        self.assertEqual([route.model_pool(m[k]) for k in ("claude-opus-5-6", "gemini-4-neon", "claude-sonnet-5-5@agy")],
                          ["claude", "google", "google-partner"])
         self.assertEqual(route.model_cli_id("claude-opus-5-5@agy", m["claude-opus-5-5@agy"]), "claude-opus-5-5")
         self.assertEqual(route.model_cli_id("gemini-4-neon", m["gemini-4-neon"]), "gemini-4-neon")
@@ -71,7 +75,7 @@ class UnchangedTest(PartnerBase):
                         extra = ["--grade", grade] if grade else []
                         if author:
                             extra += ["--author-vendor", author] + ([] if grade else ["--grade", "A"])
-                        for orch in ((), ("--orchestrator-model", "claude-sonnet-5-5", "--orchestrator-effort", "low")):
+                        for orch in ((), ("--orchestrator-model", "claude-sonnet-5-6", "--orchestrator-effort", "low")):
                             code, r = self.go("--role", role, "--json", "--host", host, *extra, *orch)
                             out[(host, role, author, grade, orch)] = (code, r)
         return out
@@ -131,7 +135,7 @@ class SubstituteTest(PartnerBase):
         # no partner cell qualifies for A (Opus high is B): another vendor at A, never a partner of another grade
         r = self.assertPick(self.route("design", host="agy"), "gpt-6.3-astra", "medium", "run")
         self.assertEqual(r["grade"], "A")
-        # C follows the maker's rules: claude's low is excluded
+        # low is never picked automatically
         r = self.assertPick(self.route("read", host="agy"), "claude-sonnet-5-5@agy", "medium", "run")
         self.assertEqual(r["grade"], "C")
 
@@ -178,7 +182,7 @@ class SubstituteTest(PartnerBase):
         self.assertEqual(self.route("implement", host="agy")[1]["model"], "gemini-helium")
         # only openai exhausted: nothing is registered as a stand-in for it, so the next vendor's own model is used
         self.exh("openai")
-        r = self.assertPick(self.route("implement", host="codex"), "claude-opus-5-5", "medium", "run")
+        r = self.assertPick(self.route("implement", host="codex"), "claude-sonnet-5-6", "medium", "run")
         self.assertEqual((r["vendor"], r["pool"]), ("claude", "claude"))
         self.assertIn("exhausted_skip:openai", r["reason"])
         self.assertEqual(r["reason"][0], "substituted:openai\u2192claude")
@@ -225,14 +229,14 @@ class SubstituteTest(PartnerBase):
         self.exh("google")
         self.assertPick(self.route("implement", host="agy"), "claude-opus-5-5@agy", "medium")
         self.local({"models": {"claude-opus-5-5@agy": {"enabled": False}}})
-        self.assertPick(self.route("implement", host="agy"), "gpt-6.2-sol", "medium")  # B starts at Opus: Sonnet is no stand-in
+        self.assertPick(self.route("implement", host="agy"), "gpt-6.2-sol", "medium")  # no Sonnet cell of agy reaches B: no stand-in
         self.assertPick(self.route("read", host="agy"), "claude-sonnet-5-5@agy", "medium")
 
     def test_override_orders_the_partner_candidates_after_exhaustion(self):
         self.exh("google")
         mid = "claude-opus-5-5@agy"
-        self.override(grades={mid: {"low": "S"}}, defaults={"google": {"B": [mid + ":low"]}})
-        self.assertPick(self.route("implement", host="agy"), mid, "low")
+        self.override(grades={mid: {"high": "S"}}, defaults={"google": {"B": [mid + ":high"]}})
+        self.assertPick(self.route("implement", host="agy"), mid, "high")
 
     def test_a_vendor_pin_never_picks_a_partner_without_exhaustion(self):
         self.local({"roles": {"implement": {"vendor": "google", "hosts": ["claude-desktop"]}}})  # another vendor: hosts needed
@@ -288,7 +292,7 @@ class IndependenceTest(PartnerBase):
     """Acceptance 4: a claude author is never reviewed by a model made by claude."""
 
     AUTHORS = (("--author-vendor", "claude"),
-               ("--author-model", "claude-opus-5-5", "--author-effort", "high"),
+               ("--author-model", "claude-opus-5-6", "--author-effort", "high"),
                ("--author-model", "claude-opus-5-5@agy", "--author-effort", "high"),
                ("--author-model", "claude-sonnet-5-5@agy", "--author-effort", "medium", "--author-vendor", "claude"),
                ("--author-model", "claude-opus-5-5@agy", "--author-effort", "high", "--author-vendor", "google"))
@@ -335,7 +339,7 @@ class IndependenceTest(PartnerBase):
     def test_an_author_vendor_that_matches_neither_maker_nor_vendor_is_a_usage_error(self):
         code, _ = self.route("review", "--author-model", "claude-opus-5-5@agy", "--author-effort", "high", "--author-vendor", "openai")
         self.assertEqual(code, 2)
-        code, _ = self.route("review", "--author-model", "claude-opus-5-5", "--author-effort", "high", "--author-vendor", "google")
+        code, _ = self.route("review", "--author-model", "claude-opus-5-6", "--author-effort", "high", "--author-vendor", "google")
         self.assertEqual(code, 2)
 
     def test_a_pinned_agy_claude_reviewer_is_refused_for_a_claude_author(self):

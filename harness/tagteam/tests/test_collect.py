@@ -262,7 +262,7 @@ class CollectTest(unittest.TestCase):
         self.local({"available": {"claude": {"ids": ["claude-fable-5-2"]}}})
         _, prop = self.collect(claude=self.cli(path))
         self.assertNotIn("claude-fable-5-2", prop["available"]["claude"]["ids"])
-        self.assertIn("claude-opus-5-5", prop["available"]["claude"]["ids"])
+        self.assertIn("claude-opus-5-6", prop["available"]["claude"]["ids"])
         self.assertFalse([c for c in prop["changes"] if c["kind"] in mc.AVAILABILITY_KINDS])  # written, not proposed
 
     def test_write_available_updates_local_only(self):
@@ -272,7 +272,7 @@ class CollectTest(unittest.TestCase):
         local = json.loads(read(os.path.join(self.cfg, "models.local.json")))
         self.assertEqual(local["plans"], {"claude": "max"})
         self.assertEqual(local["available"]["google"], {"ids": ["old"]})  # failed vendor keeps its old list
-        self.assertIn("claude-opus-5-5", local["available"]["claude"]["ids"])
+        self.assertIn("claude-opus-5-6", local["available"]["claude"]["ids"])
         self.assertIn("gpt-6.1-sol", local["available"]["openai"]["ids"])
         self.assertEqual(os.listdir(self.state), before)  # no proposal written
 

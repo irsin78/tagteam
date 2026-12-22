@@ -130,7 +130,7 @@ CLAUDE_SPECIAL = {"best", "default", "opusplan"}
 
 
 def claude_family(mid, model):
-    """Model family as /model names it: `family` in models.json, else the second part of the id (claude-opus-5-5 -> opus)."""
+    """Model family as /model names it: `family` in models.json, else the second part of the id (claude-opus-5-6 -> opus)."""
     return model.get("family") or (mid.split("-")[1] if mid.count("-") >= 1 else mid)
 
 

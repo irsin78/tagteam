@@ -106,7 +106,7 @@ Other things the installer does:
 | What | Behaviour |
 |---|---|
 | `models.local.json` | If missing, copied from `models.local.json.example` (no plans in it). Plans are an optional override you write yourself (section 5.2); without one, a vendor is usable when its CLI is present and its `available` list is not empty, and agy's plan is inferred from that list (section 5.1). |
-| Available models | If a vendor with a plan other than `none` has no `available` list, runs `models_collect.py --write-available` once. The collector uses the machine-wide CLI cache and fetches stale or missing lists (section 8.3). A failure prints a warning and the install continues. |
+| Available models | If a vendor with a plan other than `none` has no `available` list, or the Claude list names a model that `models.json` no longer registers (an update to a newer Claude version), runs `models_collect.py --write-available` once. The collector uses the machine-wide CLI cache and fetches stale or missing lists (section 8.3). A failure prints a warning and the install continues. |
 | Legacy benchmark file and skill | Once the new router is installed, an update removes the target project's `.claude/tagteam/bench.local.json` and reports cleanup failures. The existing machine-wide `cache/aa.json` is preserved. Update cleans up installed copies of the retired `model-update` skill that it can verify as tagteam-owned, and reports the paths of custom or unverified copies it preserves. |
 | install record | Writes `.claude/tagteam/install.json` (committed: the template's `commit`, exact `tag` or null, `describe`, `dirty`) and `.claude/tagteam/install.local.json` (git-ignored: `checkout`, the folder that holds `install.py`; relative to the project when the checkout lies inside it, else an absolute path with `/`). The remote URL is never recorded. A template that is not a git checkout records a null commit and a warning. Installing a different commit that is known not to descend from the recorded one, or from a checkout with uncommitted changes, prints a warning and continues; reinstalling the recorded commit does not. |
 | `.gitignore` | Adds `.claude/tagteam/models.local.json`, `.claude/tagteam/bench.local.json`, `.claude/tagteam/install.local.json`, `.codex/hooks.json`, `.agents/hooks.json` and `.tagteam/`. For `--vcs perforce` the same lines go to `.p4ignore` and no `.gitignore` is written. Whether Perforce reads `.p4ignore` without `P4IGNORE` set depends on the client and server version; `p4 ignores -v` shows the rules in effect, and `P4IGNORE` names the file when it is not read. |
@@ -359,9 +359,9 @@ them to the shipped values. Each one pins its host vendor's grade pick for the r
 
 | Host | Name | Model, effort | Tools or limits |
 |---|---|---|---|
-| Claude | `designer` | `claude-fable-5-2`, medium | Read, Grep, Glob, Write; writes one design document |
-| Claude | `implementer` | `claude-opus-5-5`, medium | Read, Write, Edit, Bash, Grep, Glob |
-| Claude | `reader` | `claude-sonnet-5-5`, medium | Read, Grep, Glob, Bash; read-only |
+| Claude | `designer` | `claude-sonnet-5-6`, high | Read, Grep, Glob, Write; writes one design document |
+| Claude | `implementer` | `claude-sonnet-5-6`, medium | Read, Write, Edit, Bash, Grep, Glob |
+| Claude | `reader` | `claude-sonnet-5-6`, medium | Read, Grep, Glob, Bash; read-only |
 | Codex | `designer` | `gpt-6.3-astra`, medium | `.codex/agents/designer.toml`; writes one design document |
 | Codex | `implementer` | `gpt-6.2-sol`, medium | `.codex/agents/implementer.toml` |
 | Codex | `reader` | `gpt-6.1-terra`, medium | `.codex/agents/reader.toml` |
@@ -584,8 +584,9 @@ A vendor can set `max_effort` (`low`, `medium`, `high`, `xhigh` or `max`) in `mo
 usage. A role or task can explicitly pin a higher effort. An unknown effort is a configuration error (exit 2).
 
 **Grades.** Grades belong to a model at a specific effort. Each model's `grades` object maps efforts to grades S through D
-or `null` for an ungraded cell. `defaults.<vendor>.<grade>` lists candidates in priority order, using strings such as
-`gpt-6.2-sol:medium`. Put one candidate on each line so a Git diff shows priority changes. Keep the registry and ladder order
+or `null` for an ungraded cell. Only the efforts in `grading.efforts` (now medium and high) are picked automatically; low,
+xhigh and max cells keep their grade for a pin, a raise or an author's grade. `defaults.<vendor>.<grade>` lists candidates in
+priority order, using strings such as `gpt-6.2-sol:medium`. Put one candidate on each line so a Git diff shows priority changes. Keep the registry and ladder order
 when editing because routing uses both. Distributions ship this baseline in `models.json`.
 
 **Project routing settings.** An optional `.claude/tagteam/models.override.json` can override grades and candidate lists
@@ -616,10 +617,11 @@ Review independence and effort limits continue to apply. Plan inference uses the
    `--author-vendor` does not reorder other roles), and vendors whose
    CLI is missing are skipped. A vendor whose own pool is in `exhausted.json` is skipped too, after the stand-in below.
    The first vendor that has a candidate wins.
-2. **Candidates.** Every registered model (not `fallback_only`) and effort of that vendor that qualifies for the role's grade (Grades, above), not above the vendor's `max_effort` unless you fixed that effort, and that
+2. **Candidates.** Every registered model (not `fallback_only`) and effort (of `grading.efforts`, unless you fixed the effort) of that vendor that qualifies for the role's grade (Grades, above), not above the vendor's `max_effort` unless you fixed that effort, and that
    is usable: plan not `none` and not below the model's `min_plan` (section 5.2), not hidden by `models.<id>.enabled`, and listed in a fresh `available` list (no list, or a stale one, counts as offering
-   everything: section 5.2). A model marked `"candidate": true` in `models.json` is never a candidate here; only a `roles.<role>.model`
-   pin can select it.
+   everything: section 5.2). A model marked `"candidate": true` in `models.json` is never a candidate here; only a model pin
+   (`roles.<role>.model` or `tasks.<name>.model`) can select it. It keeps its grades, so it still works as the orchestrator's
+   model and as `--author-model` of a review. At present this is `claude-fable-5-2`.
 3. **Pick order.** The effective `defaults.<vendor>.<grade>` ladder orders the eligible candidates. The first usable
    candidate wins. The router uses the effective grades, the registry order and effort as fallbacks for cells outside the ladder.
 4. **Orchestrator cap.** A native Claude session may not use a model listed earlier in `models.json` than the
@@ -960,10 +962,12 @@ and effort pairs. The same Python command works across supported hosts.
 
 The script accepts only Intelligence Index v5.1. A cell gets the highest grade whose minimum its score reaches and whose
 `grading.excluded` list in `models.json` does not name it: S 58, A 54, B 40, C 28, D without a minimum. The exclusions are
-explicit cells: S is only for each maker's top model (Claude Fable 5.2, GPT 6.3 Astra, Gemini 4 Carbon); B needs Claude
-Opus 5.5 or GPT 6.2 Sol or stronger; C excludes each maker's bottom model, Claude and OpenAI low, and Google's own models;
-D is only the bottom Claude or OpenAI model above low. With the 2026-12-20 measurements no Google cell reaches S either
-(Carbon high scores 55), so at present Google's own models offer no S, C or D, and such a request normally goes to another
+explicit cells: S is only for each maker's top model (Claude Opus 5.6, GPT 6.3 Astra, Gemini 4 Carbon); C excludes each
+maker's bottom model and Google's own models; D is only the bottom Claude or OpenAI model above low. A and B have no
+exclusions. Low is never picked automatically in any grade (`grading.efforts` is medium and high), and Claude Fable 5.2 is a
+`candidate`: the script leaves its installed grades alone and the router never chooses it by itself. These are the conditions
+of the current model set, chosen again at each model update, not permanent rules.
+With the 2026-12-22 measurements no Google cell reaches S either (Carbon high scores 55), so at present Google's own models offer no S, C or D, and such a request normally goes to another
 vendor. The agy stand-in `claude-sonnet-5-5@agy` (`fallback_only`) still qualifies for C, so it can serve a C request under
 the stand-in conditions of section 5 (a used-up quota).
 

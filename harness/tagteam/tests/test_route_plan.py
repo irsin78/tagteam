@@ -37,85 +37,88 @@ EXH = {"since": "2020-01-01T00:00:00Z", "evidence": "x", "source": "manual"}
 # Regenerated for AA Index v5.1 (floors S 58 / A 54 / B 40 / C 28, S only for each maker's top model, no C for google's own
 # models, so google has no S or C cell) and Gemini Helium replacing Hydrogen (Argon and 3.8 Flash retired): the Pro-class
 # list is now Helium and Flash ids, and Carbon (min_plan pro) shows up as the google A pick (Carbon high) when it is offered.
+# Regenerated for Claude 5.6 (Fable 5.2 a `candidate`, no restriction on B, low never automatic): only the claude cells changed.
+# S fable high -> opus medium, A fable medium -> sonnet high, B opus medium -> sonnet medium, C sonnet medium (5.5 -> 5.6); a read
+# at B on the claude host now equals the reader definition's pin and launches it as a subagent.
 FROZEN_PRO_LIST = """
-claude-desktop/design/-/-/- claude-fable-5-2:medium:session
-claude-desktop/design/-/-/cap claude-fable-5-2:medium:run
-claude-desktop/design/-/S/- claude-fable-5-2:high:session
-claude-desktop/design/-/S/cap claude-fable-5-2:high:run
-claude-desktop/design/-/B/- claude-opus-5-5:medium:session
-claude-desktop/design/-/B/cap claude-opus-5-5:medium:run
-claude-desktop/implement/-/-/- claude-opus-5-5:medium:session
-claude-desktop/implement/-/-/cap claude-opus-5-5:medium:run
-claude-desktop/implement/-/S/- claude-fable-5-2:high:session
-claude-desktop/implement/-/S/cap claude-fable-5-2:high:run
-claude-desktop/implement/-/B/- claude-opus-5-5:medium:session
-claude-desktop/implement/-/B/cap claude-opus-5-5:medium:run
+claude-desktop/design/-/-/- claude-sonnet-5-6:high:session
+claude-desktop/design/-/-/cap claude-sonnet-5-6:high:run
+claude-desktop/design/-/S/- claude-opus-5-6:medium:session
+claude-desktop/design/-/S/cap claude-opus-5-6:medium:run
+claude-desktop/design/-/B/- claude-sonnet-5-6:medium:session
+claude-desktop/design/-/B/cap claude-sonnet-5-6:medium:run
+claude-desktop/implement/-/-/- claude-sonnet-5-6:medium:session
+claude-desktop/implement/-/-/cap claude-sonnet-5-6:medium:run
+claude-desktop/implement/-/S/- claude-opus-5-6:medium:session
+claude-desktop/implement/-/S/cap claude-opus-5-6:medium:run
+claude-desktop/implement/-/B/- claude-sonnet-5-6:medium:session
+claude-desktop/implement/-/B/cap claude-sonnet-5-6:medium:run
 claude-desktop/review/claude/-/- gpt-6.3-astra:medium:run
 claude-desktop/review/claude/-/cap gpt-6.3-astra:medium:run
 claude-desktop/review/claude/S/- gpt-6.3-astra:high:run
 claude-desktop/review/claude/S/cap gpt-6.3-astra:high:run
 claude-desktop/review/claude/B/- gpt-6.2-sol:medium:run
 claude-desktop/review/claude/B/cap gpt-6.2-sol:medium:run
-claude-desktop/review/openai/-/- claude-fable-5-2:medium:session
-claude-desktop/review/openai/-/cap claude-fable-5-2:medium:run
-claude-desktop/review/openai/S/- claude-fable-5-2:high:session
-claude-desktop/review/openai/S/cap claude-fable-5-2:high:run
-claude-desktop/review/openai/B/- claude-opus-5-5:medium:session
-claude-desktop/review/openai/B/cap claude-opus-5-5:medium:run
-claude-desktop/review/google/-/- claude-fable-5-2:medium:session
-claude-desktop/review/google/-/cap claude-fable-5-2:medium:run
-claude-desktop/review/google/S/- claude-fable-5-2:high:session
-claude-desktop/review/google/S/cap claude-fable-5-2:high:run
-claude-desktop/review/google/B/- claude-opus-5-5:medium:session
-claude-desktop/review/google/B/cap claude-opus-5-5:medium:run
-claude-desktop/read/-/-/- claude-sonnet-5-5:medium:session
-claude-desktop/read/-/-/cap claude-sonnet-5-5:medium:run
-claude-desktop/read/-/S/- claude-fable-5-2:high:session
-claude-desktop/read/-/S/cap claude-fable-5-2:high:run
-claude-desktop/read/-/B/- claude-opus-5-5:medium:session
-claude-desktop/read/-/B/cap claude-opus-5-5:medium:run
+claude-desktop/review/openai/-/- claude-sonnet-5-6:high:session
+claude-desktop/review/openai/-/cap claude-sonnet-5-6:high:run
+claude-desktop/review/openai/S/- claude-opus-5-6:medium:session
+claude-desktop/review/openai/S/cap claude-opus-5-6:medium:run
+claude-desktop/review/openai/B/- claude-sonnet-5-6:medium:session
+claude-desktop/review/openai/B/cap claude-sonnet-5-6:medium:run
+claude-desktop/review/google/-/- claude-sonnet-5-6:high:session
+claude-desktop/review/google/-/cap claude-sonnet-5-6:high:run
+claude-desktop/review/google/S/- claude-opus-5-6:medium:session
+claude-desktop/review/google/S/cap claude-opus-5-6:medium:run
+claude-desktop/review/google/B/- claude-sonnet-5-6:medium:session
+claude-desktop/review/google/B/cap claude-sonnet-5-6:medium:run
+claude-desktop/read/-/-/- claude-sonnet-5-6:medium:session
+claude-desktop/read/-/-/cap claude-sonnet-5-6:medium:run
+claude-desktop/read/-/S/- claude-opus-5-6:medium:session
+claude-desktop/read/-/S/cap claude-opus-5-6:medium:run
+claude-desktop/read/-/B/- claude-sonnet-5-6:medium:session
+claude-desktop/read/-/B/cap claude-sonnet-5-6:medium:run
 claude-desktop/translate/-/-/- gemini-helium:medium:run
 claude-desktop/translate/-/-/cap gemini-helium:medium:run
 claude-desktop/translate/-/S/- gpt-6.3-astra:high:run
 claude-desktop/translate/-/S/cap gpt-6.3-astra:high:run
 claude-desktop/translate/-/B/- gemini-helium:medium:run
 claude-desktop/translate/-/B/cap gemini-helium:medium:run
-claude/design/-/-/- claude-fable-5-2:medium:subagent
-claude/design/-/-/cap claude-fable-5-2:medium:subagent
-claude/design/-/S/- claude-fable-5-2:high:run
-claude/design/-/S/cap claude-fable-5-2:high:run
-claude/design/-/B/- claude-opus-5-5:medium:run
-claude/design/-/B/cap claude-opus-5-5:medium:run
-claude/implement/-/-/- claude-opus-5-5:medium:subagent
-claude/implement/-/-/cap claude-opus-5-5:medium:subagent
-claude/implement/-/S/- claude-fable-5-2:high:run
-claude/implement/-/S/cap claude-fable-5-2:high:run
-claude/implement/-/B/- claude-opus-5-5:medium:subagent
-claude/implement/-/B/cap claude-opus-5-5:medium:subagent
+claude/design/-/-/- claude-sonnet-5-6:high:subagent
+claude/design/-/-/cap claude-sonnet-5-6:high:subagent
+claude/design/-/S/- claude-opus-5-6:medium:run
+claude/design/-/S/cap claude-opus-5-6:medium:run
+claude/design/-/B/- claude-sonnet-5-6:medium:run
+claude/design/-/B/cap claude-sonnet-5-6:medium:run
+claude/implement/-/-/- claude-sonnet-5-6:medium:subagent
+claude/implement/-/-/cap claude-sonnet-5-6:medium:subagent
+claude/implement/-/S/- claude-opus-5-6:medium:run
+claude/implement/-/S/cap claude-opus-5-6:medium:run
+claude/implement/-/B/- claude-sonnet-5-6:medium:subagent
+claude/implement/-/B/cap claude-sonnet-5-6:medium:subagent
 claude/review/claude/-/- gpt-6.3-astra:medium:run
 claude/review/claude/-/cap gpt-6.3-astra:medium:run
 claude/review/claude/S/- gpt-6.3-astra:high:run
 claude/review/claude/S/cap gpt-6.3-astra:high:run
 claude/review/claude/B/- gpt-6.2-sol:medium:run
 claude/review/claude/B/cap gpt-6.2-sol:medium:run
-claude/review/openai/-/- claude-fable-5-2:medium:run
-claude/review/openai/-/cap claude-fable-5-2:medium:run
-claude/review/openai/S/- claude-fable-5-2:high:run
-claude/review/openai/S/cap claude-fable-5-2:high:run
-claude/review/openai/B/- claude-opus-5-5:medium:run
-claude/review/openai/B/cap claude-opus-5-5:medium:run
-claude/review/google/-/- claude-fable-5-2:medium:run
-claude/review/google/-/cap claude-fable-5-2:medium:run
-claude/review/google/S/- claude-fable-5-2:high:run
-claude/review/google/S/cap claude-fable-5-2:high:run
-claude/review/google/B/- claude-opus-5-5:medium:run
-claude/review/google/B/cap claude-opus-5-5:medium:run
-claude/read/-/-/- claude-sonnet-5-5:medium:subagent
-claude/read/-/-/cap claude-sonnet-5-5:medium:subagent
-claude/read/-/S/- claude-fable-5-2:high:run
-claude/read/-/S/cap claude-fable-5-2:high:run
-claude/read/-/B/- claude-opus-5-5:medium:run
-claude/read/-/B/cap claude-opus-5-5:medium:run
+claude/review/openai/-/- claude-sonnet-5-6:high:run
+claude/review/openai/-/cap claude-sonnet-5-6:high:run
+claude/review/openai/S/- claude-opus-5-6:medium:run
+claude/review/openai/S/cap claude-opus-5-6:medium:run
+claude/review/openai/B/- claude-sonnet-5-6:medium:run
+claude/review/openai/B/cap claude-sonnet-5-6:medium:run
+claude/review/google/-/- claude-sonnet-5-6:high:run
+claude/review/google/-/cap claude-sonnet-5-6:high:run
+claude/review/google/S/- claude-opus-5-6:medium:run
+claude/review/google/S/cap claude-opus-5-6:medium:run
+claude/review/google/B/- claude-sonnet-5-6:medium:run
+claude/review/google/B/cap claude-sonnet-5-6:medium:run
+claude/read/-/-/- claude-sonnet-5-6:medium:subagent
+claude/read/-/-/cap claude-sonnet-5-6:medium:subagent
+claude/read/-/S/- claude-opus-5-6:medium:run
+claude/read/-/S/cap claude-opus-5-6:medium:run
+claude/read/-/B/- claude-sonnet-5-6:medium:subagent
+claude/read/-/B/cap claude-sonnet-5-6:medium:subagent
 claude/translate/-/-/- gemini-helium:medium:run
 claude/translate/-/-/cap gemini-helium:medium:run
 claude/translate/-/S/- gpt-6.3-astra:high:run
@@ -140,12 +143,12 @@ codex/review/claude/S/- gpt-6.3-astra:high:run
 codex/review/claude/S/cap gpt-6.3-astra:high:run
 codex/review/claude/B/- gpt-6.2-sol:medium:run
 codex/review/claude/B/cap gpt-6.2-sol:medium:run
-codex/review/openai/-/- claude-fable-5-2:medium:run
-codex/review/openai/-/cap claude-fable-5-2:medium:run
-codex/review/openai/S/- claude-fable-5-2:high:run
-codex/review/openai/S/cap claude-fable-5-2:high:run
-codex/review/openai/B/- claude-opus-5-5:medium:run
-codex/review/openai/B/cap claude-opus-5-5:medium:run
+codex/review/openai/-/- claude-sonnet-5-6:high:run
+codex/review/openai/-/cap claude-sonnet-5-6:high:run
+codex/review/openai/S/- claude-opus-5-6:medium:run
+codex/review/openai/S/cap claude-opus-5-6:medium:run
+codex/review/openai/B/- claude-sonnet-5-6:medium:run
+codex/review/openai/B/cap claude-sonnet-5-6:medium:run
 codex/review/google/-/- gpt-6.3-astra:medium:run
 codex/review/google/-/cap gpt-6.3-astra:medium:run
 codex/review/google/S/- gpt-6.3-astra:high:run
@@ -182,10 +185,10 @@ agy/review/claude/S/- gpt-6.3-astra:high:run
 agy/review/claude/S/cap gpt-6.3-astra:high:run
 agy/review/claude/B/- gemini-helium:medium:run
 agy/review/claude/B/cap gemini-helium:medium:run
-agy/review/openai/-/- claude-fable-5-2:medium:run
-agy/review/openai/-/cap claude-fable-5-2:medium:run
-agy/review/openai/S/- claude-fable-5-2:high:run
-agy/review/openai/S/cap claude-fable-5-2:high:run
+agy/review/openai/-/- claude-sonnet-5-6:high:run
+agy/review/openai/-/cap claude-sonnet-5-6:high:run
+agy/review/openai/S/- claude-opus-5-6:medium:run
+agy/review/openai/S/cap claude-opus-5-6:medium:run
 agy/review/openai/B/- gemini-helium:medium:run
 agy/review/openai/B/cap gemini-helium:medium:run
 agy/review/google/-/- gpt-6.3-astra:medium:run
@@ -216,70 +219,70 @@ claude-desktop/review/claude/S/- exit3
 claude-desktop/review/claude/S/cap exit3
 claude-desktop/review/claude/B/- gemini-helium:medium:run
 claude-desktop/review/claude/B/cap gemini-helium:medium:run
-claude-desktop/translate/-/S/- claude-fable-5-2:high:session
-claude-desktop/translate/-/S/cap claude-fable-5-2:high:run
+claude-desktop/translate/-/S/- claude-opus-5-6:medium:session
+claude-desktop/translate/-/S/cap claude-opus-5-6:medium:run
 claude/review/claude/-/- exit3
 claude/review/claude/-/cap exit3
 claude/review/claude/S/- exit3
 claude/review/claude/S/cap exit3
 claude/review/claude/B/- gemini-helium:medium:run
 claude/review/claude/B/cap gemini-helium:medium:run
-claude/translate/-/S/- claude-fable-5-2:high:run
-claude/translate/-/S/cap claude-fable-5-2:high:run
-codex/design/-/-/- claude-fable-5-2:medium:run
-codex/design/-/-/cap claude-fable-5-2:medium:run
-codex/design/-/S/- claude-fable-5-2:high:run
-codex/design/-/S/cap claude-fable-5-2:high:run
-codex/design/-/B/- claude-opus-5-5:medium:run
-codex/design/-/B/cap claude-opus-5-5:medium:run
-codex/implement/-/-/- claude-opus-5-5:medium:run
-codex/implement/-/-/cap claude-opus-5-5:medium:run
-codex/implement/-/S/- claude-fable-5-2:high:run
-codex/implement/-/S/cap claude-fable-5-2:high:run
-codex/implement/-/B/- claude-opus-5-5:medium:run
-codex/implement/-/B/cap claude-opus-5-5:medium:run
+claude/translate/-/S/- claude-opus-5-6:medium:run
+claude/translate/-/S/cap claude-opus-5-6:medium:run
+codex/design/-/-/- claude-sonnet-5-6:high:run
+codex/design/-/-/cap claude-sonnet-5-6:high:run
+codex/design/-/S/- claude-opus-5-6:medium:run
+codex/design/-/S/cap claude-opus-5-6:medium:run
+codex/design/-/B/- claude-sonnet-5-6:medium:run
+codex/design/-/B/cap claude-sonnet-5-6:medium:run
+codex/implement/-/-/- claude-sonnet-5-6:medium:run
+codex/implement/-/-/cap claude-sonnet-5-6:medium:run
+codex/implement/-/S/- claude-opus-5-6:medium:run
+codex/implement/-/S/cap claude-opus-5-6:medium:run
+codex/implement/-/B/- claude-sonnet-5-6:medium:run
+codex/implement/-/B/cap claude-sonnet-5-6:medium:run
 codex/review/claude/-/- exit3
 codex/review/claude/-/cap exit3
 codex/review/claude/S/- exit3
 codex/review/claude/S/cap exit3
 codex/review/claude/B/- gemini-helium:medium:run
 codex/review/claude/B/cap gemini-helium:medium:run
-codex/review/google/-/- claude-fable-5-2:medium:run
-codex/review/google/-/cap claude-fable-5-2:medium:run
-codex/review/google/S/- claude-fable-5-2:high:run
-codex/review/google/S/cap claude-fable-5-2:high:run
-codex/review/google/B/- claude-opus-5-5:medium:run
-codex/review/google/B/cap claude-opus-5-5:medium:run
-codex/read/-/-/- claude-sonnet-5-5:medium:run
-codex/read/-/-/cap claude-sonnet-5-5:medium:run
-codex/read/-/S/- claude-fable-5-2:high:run
-codex/read/-/S/cap claude-fable-5-2:high:run
-codex/read/-/B/- claude-opus-5-5:medium:run
-codex/read/-/B/cap claude-opus-5-5:medium:run
-codex/translate/-/S/- claude-fable-5-2:high:run
-codex/translate/-/S/cap claude-fable-5-2:high:run
-agy/design/-/-/- claude-fable-5-2:medium:run
-agy/design/-/-/cap claude-fable-5-2:medium:run
-agy/design/-/S/- claude-fable-5-2:high:run
-agy/design/-/S/cap claude-fable-5-2:high:run
-agy/implement/-/S/- claude-fable-5-2:high:run
-agy/implement/-/S/cap claude-fable-5-2:high:run
+codex/review/google/-/- claude-sonnet-5-6:high:run
+codex/review/google/-/cap claude-sonnet-5-6:high:run
+codex/review/google/S/- claude-opus-5-6:medium:run
+codex/review/google/S/cap claude-opus-5-6:medium:run
+codex/review/google/B/- claude-sonnet-5-6:medium:run
+codex/review/google/B/cap claude-sonnet-5-6:medium:run
+codex/read/-/-/- claude-sonnet-5-6:medium:run
+codex/read/-/-/cap claude-sonnet-5-6:medium:run
+codex/read/-/S/- claude-opus-5-6:medium:run
+codex/read/-/S/cap claude-opus-5-6:medium:run
+codex/read/-/B/- claude-sonnet-5-6:medium:run
+codex/read/-/B/cap claude-sonnet-5-6:medium:run
+codex/translate/-/S/- claude-opus-5-6:medium:run
+codex/translate/-/S/cap claude-opus-5-6:medium:run
+agy/design/-/-/- claude-sonnet-5-6:high:run
+agy/design/-/-/cap claude-sonnet-5-6:high:run
+agy/design/-/S/- claude-opus-5-6:medium:run
+agy/design/-/S/cap claude-opus-5-6:medium:run
+agy/implement/-/S/- claude-opus-5-6:medium:run
+agy/implement/-/S/cap claude-opus-5-6:medium:run
 agy/review/claude/-/- exit3
 agy/review/claude/-/cap exit3
 agy/review/claude/S/- exit3
 agy/review/claude/S/cap exit3
-agy/review/google/-/- claude-fable-5-2:medium:run
-agy/review/google/-/cap claude-fable-5-2:medium:run
-agy/review/google/S/- claude-fable-5-2:high:run
-agy/review/google/S/cap claude-fable-5-2:high:run
-agy/review/google/B/- claude-opus-5-5:medium:run
-agy/review/google/B/cap claude-opus-5-5:medium:run
-agy/read/-/-/- claude-sonnet-5-5:medium:run
-agy/read/-/-/cap claude-sonnet-5-5:medium:run
-agy/read/-/S/- claude-fable-5-2:high:run
-agy/read/-/S/cap claude-fable-5-2:high:run
-agy/translate/-/S/- claude-fable-5-2:high:run
-agy/translate/-/S/cap claude-fable-5-2:high:run
+agy/review/google/-/- claude-sonnet-5-6:high:run
+agy/review/google/-/cap claude-sonnet-5-6:high:run
+agy/review/google/S/- claude-opus-5-6:medium:run
+agy/review/google/S/cap claude-opus-5-6:medium:run
+agy/review/google/B/- claude-sonnet-5-6:medium:run
+agy/review/google/B/cap claude-sonnet-5-6:medium:run
+agy/read/-/-/- claude-sonnet-5-6:medium:run
+agy/read/-/-/cap claude-sonnet-5-6:medium:run
+agy/read/-/S/- claude-opus-5-6:medium:run
+agy/read/-/S/cap claude-opus-5-6:medium:run
+agy/translate/-/S/- claude-opus-5-6:medium:run
+agy/translate/-/S/cap claude-opus-5-6:medium:run
 """
 
 # differences from FROZEN_PRO_LIST when Carbon is offered: a fresh list with Carbon ids (google inferred pro with the shipped
@@ -333,7 +336,7 @@ class PlanBase(RouteBase):
                         extra = ["--grade", grade] if grade else []
                         if author:
                             extra += ["--author-vendor", author] + ([] if grade else ["--grade", "A"])
-                        for orch in ((), ("--orchestrator-model", "claude-sonnet-5-5", "--orchestrator-effort", "low")):
+                        for orch in ((), ("--orchestrator-model", "claude-sonnet-5-6", "--orchestrator-effort", "low")):
                             out[(host, role, author, grade, orch)] = self.go("--role", role, "--json", "--host", host, *extra, *orch)
         return out
 
@@ -461,7 +464,7 @@ class CarbonNeverPickedTest(PlanBase):
         yield "no file content", {}
         yield "stale list with carbon ids", {"available": {"google": {"checked": "2020-01-01", "ids": PRO_IDS + CARBON_IDS}}}
         yield "undated list with carbon ids", {"available": {"google": {"ids": PRO_IDS + CARBON_IDS}}}
-        yield "other vendors listed", {"available": {"claude": {"ids": ["claude-fable-5-2"], "checked": today()}}}
+        yield "other vendors listed", {"available": {"claude": {"ids": ["claude-opus-5-6"], "checked": today()}}}
         yield "pro plan", {"plans": {"google": "pro"}}
         yield "pro plan and a carbon list", {"plans": {"google": "pro"}, "available": {"google": {"ids": PRO_IDS + CARBON_IDS}}}
 
@@ -519,10 +522,10 @@ class AcceptanceTwoTest(PlanBase):
         self.assertIn(CARBON, self.picked(self.table()))
 
     def test_carbon_stays_unpicked_when_the_list_does_not_offer_it_at_that_effort(self):
-        self.local({"available": {"google": {"ids": PRO_IDS + ["gemini-4-carbon-low"]}}})
-        self.override(defaults={"google": {"B": [CARBON + ":low"]}})
+        self.local({"available": {"google": {"ids": PRO_IDS + ["gemini-4-carbon-medium"]}}})
+        self.override(defaults={"google": {"B": [CARBON + ":medium"]}})
         code, r = self.go("--role", "design", "--grade", "B", "--json", "--host", "agy")
-        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "low"))  # Carbon low is grade B
+        self.assertEqual((code, r["model"], r["effort"]), (0, CARBON, "medium"))  # Carbon medium is grade B
         code, r = self.go("--role", "design", "--grade", "A", "--json", "--host", "agy")
         self.assertNotEqual(r["model"], CARBON)  # the list offers no A effort of Carbon
 
@@ -639,7 +642,7 @@ class TableUnchangedTest(PlanBase):
                             if author:
                                 extra += ["--author-vendor", author] + ([] if grade else ["--grade", "A"])
                             if cap:
-                                extra += ["--orchestrator-model", "claude-sonnet-5-5", "--orchestrator-effort", "low"]
+                                extra += ["--orchestrator-model", "claude-sonnet-5-6", "--orchestrator-effort", "low"]
                             code, r = self.go("--role", role, "--json", "--host", host, *extra)
                             out["%s/%s/%s/%s/%s" % (host, role, author or "-", grade or "-", "cap" if cap else "-")] = \
                                 "exit%d" % code if code else "%s:%s:%s" % (r["model"], r["effort"], r["launch"]["kind"])

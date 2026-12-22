@@ -1868,6 +1868,28 @@ class InstallTests(unittest.TestCase):
         self.run_install("--update")  # claude has no list yet: asked again
         self.assertEqual(len(avail_log.read_text().splitlines()), 2)
 
+    def test_available_asked_again_when_the_claude_list_names_an_unregistered_model(self):
+        self.run_install()
+        avail_log = self.dst / ".claude/tagteam/avail.log"
+        local = self.dst / ".claude/tagteam/models.local.json"
+        (self.src / "harness/tagteam/models.json").write_text(json.dumps(
+            {"vendors": {"openai": {}, "claude": {}}, "models": {"claude-x-2": {}, "m2": {}}}), encoding="utf-8")
+
+        def runs_after_update(claude_ids, plans=None):
+            data = {"available": {"openai": {"ids": ["m1"]}, "claude": {"ids": claude_ids}}, "plans": plans or {}}
+            local.write_text(json.dumps(data), encoding="utf-8")
+            before = len(avail_log.read_text().splitlines())
+            self.assertEqual(self.run_install("--update")[0], 0)
+            return len(avail_log.read_text().splitlines()) - before
+
+        self.assertEqual(runs_after_update(["claude-x-1"]), 1)  # superseded by the update: the new model would stay hidden
+        self.assertEqual(runs_after_update(["claude-x-2"]), 0)  # openai's unregistered m1 is the CLI's own list: no reason
+        self.assertEqual(runs_after_update([]), 0)
+        self.assertEqual(runs_after_update(["claude-x-1"], {"claude": "none"}), 0)
+        self.assertEqual(runs_after_update(None), 1)  # a malformed list counts as none
+        self.assertEqual(runs_after_update(["claude-x-1"], {"claude": "none", "openai": "none"}), 0)
+        self.assertEqual(runs_after_update(["claude-x-1"], ["none"]), 0)  # malformed plans: no crash, nothing asked
+
     def test_bench_not_written_without_key(self):
         self.run_install()
         self.assertFalse(self.bench.exists() or self.calls.exists())
